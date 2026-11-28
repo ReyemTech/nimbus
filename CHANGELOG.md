@@ -1,3 +1,17 @@
+# [3.20.0](https://github.com/ReyemTech/nimbus/compare/v3.19.1...v3.20.0) (2026-11-28)
+
+
+### Bug Fixes
+
+* **vault:** allow scoped userpass auth enable ([cccf225](https://github.com/ReyemTech/nimbus/commit/cccf225e3ca8811314368b5041f502ba4ce26278))
+* **vault:** match exact secrets mount ([12e36a5](https://github.com/ReyemTech/nimbus/commit/12e36a57945966c89dd0197f27da612de1a65816))
+* **vault:** match exact userpass auth mount ([c2a3b91](https://github.com/ReyemTech/nimbus/commit/c2a3b91d0e41da227270d6df8a6138cff0ac011a))
+
+
+### Features
+
+* **vault:** reconcile userpass and break-glass access ([8d9237f](https://github.com/ReyemTech/nimbus/commit/8d9237f4a68891bf059ddb36c1e29bcb9e0fd7e2))
+
 ## [3.19.1](https://github.com/ReyemTech/nimbus/compare/v3.19.0...v3.19.1) (2026-11-28)
 
 

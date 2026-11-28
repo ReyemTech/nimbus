@@ -1066,6 +1066,10 @@ describe("platform stack — ClusterSecretStore", () => {
     expect(script).toContain("bound_service_account_namespaces=external-secrets");
     expect(script).toContain("audience=eso.example.com");
     expect(script).toContain("audience=vault");
+    expect(script).toContain(
+      `vault secrets list | awk '$1 == "kv-prod/" { found = 1 } END { exit !found }' || vault secrets enable -path="kv-prod" kv-v2`
+    );
+    expect(script).not.toContain('vault secrets list | grep -Fq "kv-prod/"');
     expect(script).toMatch(
       /vault policy write eso - <<'EOPOLICY'\npath "kv-prod\/data\/argocd\/ghcr-reyemtech" \{ capabilities = \["read"\] \}\nEOPOLICY/
     );

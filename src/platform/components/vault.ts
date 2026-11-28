@@ -358,7 +358,7 @@ vault write auth/kubernetes/role/vault-root-recovery \\
 
 # Enable KV-v2 (idempotent). This follows policy reconciliation so an existing
 # bootstrap token can use a newly configured mount path during migration.
-vault secrets list | grep -Fq "${secretMount}/" || vault secrets enable -path="${secretMount}" kv-v2
+vault secrets list | awk '$1 == "${secretMount}/" { found = 1 } END { exit !found }' || vault secrets enable -path="${secretMount}" kv-v2
 echo "KV-v2 engine ready"
 
 # ESO policy + role

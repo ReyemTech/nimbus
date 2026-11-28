@@ -1181,6 +1181,10 @@ describe("platform stack — ClusterSecretStore", () => {
     if (!bootstrap) throw new Error("Vault bootstrap ConfigMap was not created");
     const script = bootstrap.args.data["bootstrap.sh"] as string;
     expect(script).toContain("auth/userpass/users/mariomeyer");
+    expect(script).toContain(
+      `vault auth list | awk '$1 == "userpass/" { found = 1 } END { exit !found }' || vault auth enable userpass`
+    );
+    expect(script).not.toContain('vault auth list | grep -q "userpass/"');
     expect(script).toContain("vault policy write read-all-secrets");
     expect(script).toContain('token_policies="default,read-all-secrets"');
     expect(script).toContain('path "kv-prod/data/*" { capabilities = ["read"] }');

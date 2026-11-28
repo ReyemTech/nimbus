@@ -139,7 +139,7 @@ function buildVaultBootstrapScript(
     )
     .join("\n");
   const userpassSetup = userpassUsers.length
-    ? `# Enable userpass without changing existing auth mounts.\nvault auth list | grep -q "userpass/" || vault auth enable userpass\n\nreconcile_userpass_users() {\n${userpassCommands}\n}`
+    ? `# Enable userpass without changing existing auth mounts.\nvault auth list | awk '$1 == "userpass/" { found = 1 } END { exit !found }' || vault auth enable userpass\n\nreconcile_userpass_users() {\n${userpassCommands}\n}`
     : "# No Nimbus-managed userpass users are configured.";
   const userpassLoop = userpassUsers.length
     ? `  # Refresh the projected JWT and mint a short-lived bootstrap token.\n  JWT=$(cat /var/run/vault-bootstrap-token/token)\n  if BOOTSTRAP_TOKEN=$(vault write -field=token auth/kubernetes/login role=vault-bootstrap jwt="$JWT" 2>/dev/null); then\n    export VAULT_TOKEN="$BOOTSTRAP_TOKEN"\n    if ! reconcile_userpass_users; then\n      vault token revoke -self >/dev/null 2>&1 || true\n      unset VAULT_TOKEN BOOTSTRAP_TOKEN\n      exit 1\n    fi\n    vault token revoke -self >/dev/null 2>&1 || true\n    unset VAULT_TOKEN BOOTSTRAP_TOKEN\n  else\n    echo "ERROR: Vault userpass reconciliation could not authenticate; retrying without logging credentials."\n  fi\n`

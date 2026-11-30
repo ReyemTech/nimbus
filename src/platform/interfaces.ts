@@ -164,6 +164,16 @@ export interface IAwsKmsUnsealConfig {
   readonly retainManagedKeyForRollback?: boolean;
 }
 
+/** Persist Vault initialization recovery shares to AWS Secrets Manager. */
+export interface IAwsSecretsManagerVaultRecoveryStorage {
+  readonly provider: "aws-secrets-manager";
+  /** Name of the metadata-only secret whose first value is written by the Vault bootstrap pod. */
+  readonly secretName: pulumi.Input<string>;
+}
+
+/** Vault recovery material destination. Currently supported for AWS EKS + AWS KMS auto-unseal. */
+export type IVaultRecoveryStorageConfig = IAwsSecretsManagerVaultRecoveryStorage;
+
 /** Azure Key Vault auto-unseal configuration (not yet implemented). */
 export interface IAzureKeyVaultUnsealConfig {
   readonly provider: "azurekeyvault";
@@ -197,8 +207,10 @@ export interface IVaultConfig extends IPlatformComponentConfig {
   readonly ingressHost?: string;
   /** Expose via access gateway (Tailscale). Default: true. */
   readonly expose?: boolean;
-  /** Auto-unseal via cloud KMS. Creates KMS key + IAM + credentials. */
+  /** Auto-unseal via cloud KMS. AWS KMS credentials use an IAM user unless recoveryStorage is enabled. */
   readonly autoUnseal?: IAutoUnsealConfig;
+  /** Optional durable destination for Vault recovery shares; currently AWS EKS only. */
+  readonly recoveryStorage?: IVaultRecoveryStorageConfig;
   /** Deploy bootstrap sidecar (init, KV-v2, K8s auth, ESO policy/role). Default: true. */
   readonly bootstrap?: boolean;
   /** KV-v2 mount managed by Nimbus. Default: "secret". */

@@ -440,7 +440,9 @@ function deployToCluster(
       config.vault,
       config.domain,
       provider,
-      DEFAULT_VERSIONS.vault
+      DEFAULT_VERSIONS.vault,
+      cluster,
+      eksDnsResources?.podIdentityAgent
     );
   }
 

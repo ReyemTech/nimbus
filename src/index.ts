@@ -218,6 +218,8 @@ export {
   type IVaultUserpassUser,
   type IAutoUnsealConfig,
   type IAwsKmsUnsealConfig,
+  type IAwsSecretsManagerVaultRecoveryStorage,
+  type IVaultRecoveryStorageConfig,
   type IAzureKeyVaultUnsealConfig,
   type IGcpCkmsUnsealConfig,
   type IPlatformStackConfig,

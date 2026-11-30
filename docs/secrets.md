@@ -476,14 +476,16 @@ autoUnseal: {
 
 The external key remains active in Vault's seal stanza. Nimbus keeps declaring
 the managed key under its existing Pulumi resource name and grants the Vault
-IAM user `kms:Encrypt`, `kms:Decrypt`, and `kms:DescribeKey` on both keys. The
-external key must also authorize the Vault IAM identity in its key policy.
+identity `kms:Encrypt`, `kms:Decrypt`, and `kms:DescribeKey` on both keys. The
+identity is the legacy IAM user when `recoveryStorage` is omitted and the
+`vault-recovery-role` Pod Identity role when recovery storage is enabled. The
+external key must also authorize that principal in its key policy.
 `retainManagedKeyForRollback` requires an explicit `kmsKeyId`; it never makes
 the retained managed key active.
 
 When `kmsKeyId` is a key ID, Nimbus scopes the IAM policy to the AWS account
 configured by `awsProvider`. Use the full key ARN for a key in another account;
-that key's policy must authorize the Vault IAM identity.
+that key's policy must authorize the matching Vault identity.
 
 For rollback, first restore the Vault data snapshot made with the managed key,
 then change the active seal configuration back to that key. Disabling
@@ -601,6 +603,56 @@ Nimbus creates the role only when the bootstrap sidecar is enabled; with
 through your external Vault administration process.
 HashiCorp documents the [authenticated generate-root endpoints](https://developer.hashicorp.com/vault/api-docs/system/generate-root)
 and the [root-token recovery procedure](https://developer.hashicorp.com/vault/docs/troubleshoot/generate-root-token).
+
+### Durable Vault recovery shares on AWS EKS
+
+For an AWS EKS cluster using AWS KMS auto-unseal, opt in to storing initialization recovery shares in AWS Secrets Manager:
+
+```typescript
+const platform = cluster.createPlatformStack({
+  domain: "reyem.tech",
+  vault: {
+    enabled: true,
+    autoUnseal: {
+      provider: "awskms",
+      region: "ca-central-1",
+      awsProvider,
+    },
+    recoveryStorage: {
+      provider: "aws-secrets-manager",
+      secretName: "nimbus/cac-1/vault/recovery-shares",
+    },
+  },
+});
+```
+
+Nimbus creates the Secrets Manager metadata, an IAM role restricted to that secret and the KMS key, and an EKS Pod Identity association for the Vault `vault` service account. A pinned AWS CLI sidecar writes the recovery-share JSON directly from a memory-backed volume. The secret value never enters Pulumi state or outputs, or a Kubernetes Secret or ConfigMap. The initial root token and full init response stay in the bootstrap process memory while one-time setup runs; the root token is revoked when setup succeeds. The memory-backed volume contains only the recovery-share payload and writer coordination files. The writer runs under a separate non-root UID and can read only the group-readable recovery payload, not the root token.
+
+Omitting `recoveryStorage` preserves the existing PVC-backed bootstrap and IAM user/access-key behavior. Recovery storage requires an AWS EKS cluster, AWS KMS auto-unseal, an AWS provider, and a region matching the cluster. The AWS CLI sidecar needs network access to Secrets Manager and the EKS Pod Identity Agent; Nimbus creates that add-on if the cluster does not already expose one through its cluster resources.
+
+#### Initial deployment and migration
+
+For a new Vault, Nimbus creates the secret container before starting Vault. The bootstrap sidecar waits for the writer to confirm the secret value was stored before configuring Vault or revoking the initial root token. If persistence fails, the writer retries and the bootstrap process does not complete privileged setup. Keep the first bootstrap container running until the secret has a current version; if the container or pod is replaced before that write succeeds, the in-memory shares and root token are lost. If replacement happens after capture but before setup completes, the recovery shares are durable, but an operator must complete the interrupted setup using a generated root token. The seal can still auto-unseal Vault, but Nimbus cannot recreate missing shares or the initial root token. Do not remove the Vault PVC until recovery shares have been captured and verified.
+
+To migrate an existing Nimbus Vault, add `recoveryStorage` and inspect `pulumi preview` before applying. The update should retain the existing KMS key, create the recovery secret and Pod Identity resources, and replace the Vault static KMS access key with workload identity. Existing Nimbus-managed IAM user/access-key and `vault-unseal-credentials` resources are removed. When the bootstrap sidecar finds the legacy PVC files, it stores the recovery shares first, then configures Vault, revokes the saved root token, and removes the old files. For an external KMS key with a restrictive key policy, authorize the new Vault Pod Identity role before applying the migration; otherwise auto-unseal may fail after the old IAM user is removed. Do not delete the Vault PVC or KMS key during this migration.
+
+To confirm capture without printing the secret value, inspect the secret metadata:
+
+```sh
+aws secretsmanager describe-secret \
+  --secret-id nimbus/cac-1/vault/recovery-shares \
+  --query '{Name:Name,LastChangedDate:LastChangedDate,VersionIdsToStages:VersionIdsToStages}'
+```
+
+Operators who need the shares must have separate IAM permission for `secretsmanager:GetSecretValue`; Nimbus grants its Vault Pod Identity role only `secretsmanager:PutSecretValue`. Retrieve the value only into an access-controlled file, with a restrictive umask, and do not print it, pass it as a command argument, or put it in shell history or logs. Keep separate authorized copies if you also escrow the shares in 1Password; Nimbus does not require or manage a 1Password Connect credential.
+
+#### Root-token recovery and recovery-share rotation
+
+The bootstrap-created initial root token is not a break-glass credential and is revoked after setup. For later administrative recovery, use Vault's interactive [`operator generate-root`](https://developer.hashicorp.com/vault/docs/commands/operator/generate-root) flow with the configured recovery threshold. Use the generated token for the required operation and revoke it immediately afterward.
+
+To rotate shares, use Vault's recovery-target rekey workflow ([`operator rekey`](https://developer.hashicorp.com/vault/docs/commands/operator/rekey)), securely capture the new set, and write it as a new version of the same Secrets Manager secret. Confirm the new version is current and usable before destroying any old escrow copy. KMS key rotation is a separate operation and does not replace recovery-share rotation.
+
+Disabling the option removes Nimbus's IAM role and Pod Identity association and schedules the Secrets Manager secret for deletion with a 30-day recovery window. Export and verify an independently controlled copy before disabling it. The KMS key is retained unless separately changed in the auto-unseal configuration.
 
 ### Vault Paths Convention
 

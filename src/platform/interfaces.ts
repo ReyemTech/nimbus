@@ -160,6 +160,8 @@ export interface IAwsKmsUnsealConfig {
   readonly awsProvider: pulumi.ProviderResource;
   /** Use an existing KMS key instead of creating one. */
   readonly kmsKeyId?: pulumi.Input<string>;
+  /** Keep Nimbus's existing managed key and authorize it for rollback while an external key is active. Requires kmsKeyId. */
+  readonly retainManagedKeyForRollback?: boolean;
 }
 
 /** Azure Key Vault auto-unseal configuration (not yet implemented). */

@@ -470,6 +470,19 @@ function buildSealStanza(
   }
 }
 
+function buildKmsPolicy(resources: ReadonlyArray<string>): string {
+  return JSON.stringify({
+    Version: "2012-10-17",
+    Statement: [
+      {
+        Effect: "Allow",
+        Action: ["kms:Encrypt", "kms:Decrypt", "kms:DescribeKey"],
+        Resource: resources,
+      },
+    ],
+  });
+}
+
 /**
  * Provision AWS KMS resources for Vault auto-unseal.
  *
@@ -487,14 +500,17 @@ function provisionAwsKmsUnseal(
   config: Extract<IVaultConfig["autoUnseal"], { provider: "awskms" }>,
   k8sProvider: k8s.Provider
 ): { kmsKeyId: pulumi.Output<string> } {
+  if (config.retainManagedKeyForRollback && !config.kmsKeyId) {
+    throw new Error("retainManagedKeyForRollback requires an explicit kmsKeyId.");
+  }
+
   const awsOpts = { provider: config.awsProvider };
 
   // KMS key
   let kmsKeyId: pulumi.Output<string>;
-  if (config.kmsKeyId) {
-    kmsKeyId = pulumi.output(config.kmsKeyId);
-  } else {
-    const key = new aws.kms.Key(
+  let managedKey: aws.kms.Key | undefined;
+  if (!config.kmsKeyId || config.retainManagedKeyForRollback) {
+    managedKey = new aws.kms.Key(
       `${name}-vault-unseal-key`,
       {
         description: "Vault auto-unseal key (managed by nimbus)",
@@ -503,8 +519,18 @@ function provisionAwsKmsUnseal(
       },
       awsOpts
     );
-    kmsKeyId = key.keyId;
+    kmsKeyId = config.kmsKeyId ? pulumi.output(config.kmsKeyId) : managedKey.keyId;
+  } else {
+    kmsKeyId = pulumi.output(config.kmsKeyId);
   }
+
+  const externalKeyArn = config.kmsKeyId
+    ? pulumi
+        .all([kmsKeyId, aws.getCallerIdentityOutput({}, awsOpts).accountId])
+        .apply(([id, accountId]) =>
+          id.startsWith("arn:") ? id : `arn:aws:kms:${config.region}:${accountId}:key/${id}`
+        )
+    : undefined;
 
   // IAM user
   const user = new aws.iam.User(
@@ -522,18 +548,15 @@ function provisionAwsKmsUnseal(
     `${name}-vault-unseal-policy`,
     {
       user: user.name,
-      policy: kmsKeyId.apply((id) =>
-        JSON.stringify({
-          Version: "2012-10-17",
-          Statement: [
-            {
-              Effect: "Allow",
-              Action: ["kms:Encrypt", "kms:Decrypt", "kms:DescribeKey"],
-              Resource: [`arn:aws:kms:${config.region}:*:key/${id}`],
-            },
-          ],
-        })
-      ),
+      policy: externalKeyArn
+        ? config.retainManagedKeyForRollback && managedKey
+          ? pulumi
+              .all([externalKeyArn, managedKey.arn])
+              .apply(([activeKeyArn, managedKeyArn]) =>
+                buildKmsPolicy([activeKeyArn, managedKeyArn])
+              )
+          : externalKeyArn.apply((activeKeyArn) => buildKmsPolicy([activeKeyArn]))
+        : kmsKeyId.apply((id) => buildKmsPolicy([`arn:aws:kms:${config.region}:*:key/${id}`])),
     },
     awsOpts
   );

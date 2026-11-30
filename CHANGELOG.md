@@ -1,3 +1,10 @@
+# [3.21.0](https://github.com/ReyemTech/nimbus/compare/v3.20.0...v3.21.0) (2026-11-30)
+
+
+### Features
+
+* **vault:** retain managed KMS key for rollback ([289cd45](https://github.com/ReyemTech/nimbus/commit/289cd4547bcfb6744d30eb6f551be0a7b02bf9c2))
+
 # [3.20.0](https://github.com/ReyemTech/nimbus/compare/v3.19.1...v3.20.0) (2026-11-28)
 
 

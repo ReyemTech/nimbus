@@ -529,21 +529,23 @@ function provisionAwsKmsUnseal(
       user: user.name,
       policy:
         config.retainManagedKeyForRollback && managedKey
-          ? pulumi.all([kmsKeyId, managedKey.arn]).apply(([id, managedKeyArn]) => {
-              const activeKeyArn = id.startsWith("arn:")
-                ? id
-                : `arn:aws:kms:${config.region}:*:key/${id}`;
-              return JSON.stringify({
-                Version: "2012-10-17",
-                Statement: [
-                  {
-                    Effect: "Allow",
-                    Action: ["kms:Encrypt", "kms:Decrypt", "kms:DescribeKey"],
-                    Resource: [activeKeyArn, managedKeyArn],
-                  },
-                ],
-              });
-            })
+          ? pulumi
+              .all([kmsKeyId, managedKey.arn, aws.getCallerIdentityOutput({}, awsOpts).accountId])
+              .apply(([id, managedKeyArn, accountId]) => {
+                const activeKeyArn = id.startsWith("arn:")
+                  ? id
+                  : `arn:aws:kms:${config.region}:${accountId}:key/${id}`;
+                return JSON.stringify({
+                  Version: "2012-10-17",
+                  Statement: [
+                    {
+                      Effect: "Allow",
+                      Action: ["kms:Encrypt", "kms:Decrypt", "kms:DescribeKey"],
+                      Resource: [activeKeyArn, managedKeyArn],
+                    },
+                  ],
+                });
+              })
           : kmsKeyId.apply((id) =>
               JSON.stringify({
                 Version: "2012-10-17",

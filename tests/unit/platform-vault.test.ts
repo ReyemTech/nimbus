@@ -23,6 +23,7 @@ vi.mock("@pulumi/aws", () => ({
       }
     },
   },
+  getCallerIdentityOutput: () => ({ accountId: mockOutput("467368615119") }),
   iam: {
     User: class {
       name: any;
@@ -132,6 +133,21 @@ describe("Vault AWS KMS auto-unseal", () => {
     expect(resources.find((item) => item.kind === "kms-key")?.name).toBe("cac-vault-unseal-key");
     expect(recordedPolicy().Statement[0].Resource).toEqual([
       "arn:aws:kms:ca-central-1:*:key/cac-managed-key-id",
+    ]);
+  });
+
+  it("scopes an ID-only external key to the AWS provider account", () => {
+    run({
+      provider: "awskms",
+      region: "us-east-1",
+      awsProvider,
+      kmsKeyId: "iad-source-key",
+      retainManagedKeyForRollback: true,
+    });
+
+    expect(recordedPolicy().Statement[0].Resource).toEqual([
+      "arn:aws:kms:us-east-1:467368615119:key/iad-source-key",
+      "arn:aws:kms:ca-central-1:111111111111:key/cac-managed-key-id",
     ]);
   });
 

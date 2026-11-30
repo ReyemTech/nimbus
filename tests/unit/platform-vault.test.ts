@@ -4,7 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const resources: Array<{ kind: string; name: string; args: any }> = [];
 const mockOutput = (value: unknown): any => ({
   value,
-  apply: (fn: (value: unknown) => unknown) => mockOutput(fn(value)),
+  apply: (fn: (value: unknown) => unknown) => {
+    const result = fn(value);
+    return result && typeof (result as any).apply === "function" ? result : mockOutput(result);
+  },
 });
 
 vi.mock("@pulumi/pulumi", () => ({
@@ -156,12 +159,12 @@ describe("Vault AWS KMS auto-unseal", () => {
       provider: "awskms",
       region: "us-east-1",
       awsProvider,
-      kmsKeyId: "iad-source-key",
+      kmsKeyId: "arn:aws:kms:us-east-1:222222222222:key/iad-source-key",
     });
 
     expect(resources.some((item) => item.kind === "kms-key")).toBe(false);
     expect(recordedPolicy().Statement[0].Resource).toEqual([
-      "arn:aws:kms:us-east-1:*:key/iad-source-key",
+      "arn:aws:kms:us-east-1:222222222222:key/iad-source-key",
     ]);
   });
 

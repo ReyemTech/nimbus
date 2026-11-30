@@ -481,6 +481,10 @@ external key must also authorize the Vault IAM identity in its key policy.
 `retainManagedKeyForRollback` requires an explicit `kmsKeyId`; it never makes
 the retained managed key active.
 
+When `kmsKeyId` is a key ID, Nimbus scopes the IAM policy to the AWS account
+configured by `awsProvider`. Use the full key ARN for a key in another account;
+that key's policy must authorize the Vault IAM identity.
+
 For rollback, first restore the Vault data snapshot made with the managed key,
 then change the active seal configuration back to that key. Disabling
 `retainManagedKeyForRollback` later removes the managed key from Nimbus state

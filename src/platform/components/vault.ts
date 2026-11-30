@@ -470,6 +470,19 @@ function buildSealStanza(
   }
 }
 
+function buildKmsPolicy(resources: ReadonlyArray<string>): string {
+  return JSON.stringify({
+    Version: "2012-10-17",
+    Statement: [
+      {
+        Effect: "Allow",
+        Action: ["kms:Encrypt", "kms:Decrypt", "kms:DescribeKey"],
+        Resource: resources,
+      },
+    ],
+  });
+}
+
 /**
  * Provision AWS KMS resources for Vault auto-unseal.
  *
@@ -511,6 +524,14 @@ function provisionAwsKmsUnseal(
     kmsKeyId = pulumi.output(config.kmsKeyId);
   }
 
+  const externalKeyArn = config.kmsKeyId
+    ? pulumi
+        .all([kmsKeyId, aws.getCallerIdentityOutput({}, awsOpts).accountId])
+        .apply(([id, accountId]) =>
+          id.startsWith("arn:") ? id : `arn:aws:kms:${config.region}:${accountId}:key/${id}`
+        )
+    : undefined;
+
   // IAM user
   const user = new aws.iam.User(
     `${name}-vault-unseal-user`,
@@ -527,37 +548,15 @@ function provisionAwsKmsUnseal(
     `${name}-vault-unseal-policy`,
     {
       user: user.name,
-      policy:
-        config.retainManagedKeyForRollback && managedKey
+      policy: externalKeyArn
+        ? config.retainManagedKeyForRollback && managedKey
           ? pulumi
-              .all([kmsKeyId, managedKey.arn, aws.getCallerIdentityOutput({}, awsOpts).accountId])
-              .apply(([id, managedKeyArn, accountId]) => {
-                const activeKeyArn = id.startsWith("arn:")
-                  ? id
-                  : `arn:aws:kms:${config.region}:${accountId}:key/${id}`;
-                return JSON.stringify({
-                  Version: "2012-10-17",
-                  Statement: [
-                    {
-                      Effect: "Allow",
-                      Action: ["kms:Encrypt", "kms:Decrypt", "kms:DescribeKey"],
-                      Resource: [activeKeyArn, managedKeyArn],
-                    },
-                  ],
-                });
-              })
-          : kmsKeyId.apply((id) =>
-              JSON.stringify({
-                Version: "2012-10-17",
-                Statement: [
-                  {
-                    Effect: "Allow",
-                    Action: ["kms:Encrypt", "kms:Decrypt", "kms:DescribeKey"],
-                    Resource: [`arn:aws:kms:${config.region}:*:key/${id}`],
-                  },
-                ],
-              })
-            ),
+              .all([externalKeyArn, managedKey.arn])
+              .apply(([activeKeyArn, managedKeyArn]) =>
+                buildKmsPolicy([activeKeyArn, managedKeyArn])
+              )
+          : externalKeyArn.apply((activeKeyArn) => buildKmsPolicy([activeKeyArn]))
+        : kmsKeyId.apply((id) => buildKmsPolicy([`arn:aws:kms:${config.region}:*:key/${id}`])),
     },
     awsOpts
   );

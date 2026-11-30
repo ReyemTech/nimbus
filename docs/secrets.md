@@ -458,6 +458,35 @@ const platform = cluster.createPlatformStack("reyemtech", {
 });
 ```
 
+### Retain an AWS KMS key during a seal migration
+
+When Vault must temporarily use an external KMS key while preserving its
+existing Nimbus-managed key for rollback, set both `kmsKeyId` and
+`retainManagedKeyForRollback`:
+
+```typescript
+autoUnseal: {
+  provider: "awskms",
+  region: "us-east-1", // region of the active external key
+  awsProvider,
+  kmsKeyId: config.require("vaultSourceKmsKeyId"),
+  retainManagedKeyForRollback: true,
+}
+```
+
+The external key remains active in Vault's seal stanza. Nimbus keeps declaring
+the managed key under its existing Pulumi resource name and grants the Vault
+IAM user `kms:Encrypt`, `kms:Decrypt`, and `kms:DescribeKey` on both keys. The
+external key must also authorize the Vault IAM identity in its key policy.
+`retainManagedKeyForRollback` requires an explicit `kmsKeyId`; it never makes
+the retained managed key active.
+
+For rollback, first restore the Vault data snapshot made with the managed key,
+then change the active seal configuration back to that key. Disabling
+`retainManagedKeyForRollback` later removes the managed key from Nimbus state
+and removes its IAM grant; treat that as a separate destructive cleanup after
+the rollback window has ended.
+
 Nimbus binds the Vault `eso` role only to `external-secrets` in the
 `external-secrets` namespace, with audience `vault` by default. Its KV-v2 policy
 grants read access only to paths listed in `esoSecretPaths`; it grants no list

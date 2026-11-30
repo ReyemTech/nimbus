@@ -487,14 +487,17 @@ function provisionAwsKmsUnseal(
   config: Extract<IVaultConfig["autoUnseal"], { provider: "awskms" }>,
   k8sProvider: k8s.Provider
 ): { kmsKeyId: pulumi.Output<string> } {
+  if (config.retainManagedKeyForRollback && !config.kmsKeyId) {
+    throw new Error("retainManagedKeyForRollback requires an explicit kmsKeyId.");
+  }
+
   const awsOpts = { provider: config.awsProvider };
 
   // KMS key
   let kmsKeyId: pulumi.Output<string>;
-  if (config.kmsKeyId) {
-    kmsKeyId = pulumi.output(config.kmsKeyId);
-  } else {
-    const key = new aws.kms.Key(
+  let managedKey: aws.kms.Key | undefined;
+  if (!config.kmsKeyId || config.retainManagedKeyForRollback) {
+    managedKey = new aws.kms.Key(
       `${name}-vault-unseal-key`,
       {
         description: "Vault auto-unseal key (managed by nimbus)",
@@ -503,7 +506,9 @@ function provisionAwsKmsUnseal(
       },
       awsOpts
     );
-    kmsKeyId = key.keyId;
+    kmsKeyId = config.kmsKeyId ? pulumi.output(config.kmsKeyId) : managedKey.keyId;
+  } else {
+    kmsKeyId = pulumi.output(config.kmsKeyId);
   }
 
   // IAM user
@@ -522,18 +527,35 @@ function provisionAwsKmsUnseal(
     `${name}-vault-unseal-policy`,
     {
       user: user.name,
-      policy: kmsKeyId.apply((id) =>
-        JSON.stringify({
-          Version: "2012-10-17",
-          Statement: [
-            {
-              Effect: "Allow",
-              Action: ["kms:Encrypt", "kms:Decrypt", "kms:DescribeKey"],
-              Resource: [`arn:aws:kms:${config.region}:*:key/${id}`],
-            },
-          ],
-        })
-      ),
+      policy:
+        config.retainManagedKeyForRollback && managedKey
+          ? pulumi.all([kmsKeyId, managedKey.arn]).apply(([id, managedKeyArn]) => {
+              const activeKeyArn = id.startsWith("arn:")
+                ? id
+                : `arn:aws:kms:${config.region}:*:key/${id}`;
+              return JSON.stringify({
+                Version: "2012-10-17",
+                Statement: [
+                  {
+                    Effect: "Allow",
+                    Action: ["kms:Encrypt", "kms:Decrypt", "kms:DescribeKey"],
+                    Resource: [activeKeyArn, managedKeyArn],
+                  },
+                ],
+              });
+            })
+          : kmsKeyId.apply((id) =>
+              JSON.stringify({
+                Version: "2012-10-17",
+                Statement: [
+                  {
+                    Effect: "Allow",
+                    Action: ["kms:Encrypt", "kms:Decrypt", "kms:DescribeKey"],
+                    Resource: [`arn:aws:kms:${config.region}:*:key/${id}`],
+                  },
+                ],
+              })
+            ),
     },
     awsOpts
   );

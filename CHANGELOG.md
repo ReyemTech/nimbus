@@ -1,3 +1,10 @@
+# [3.22.0](https://github.com/ReyemTech/nimbus/compare/v3.21.0...v3.22.0) (2026-12-01)
+
+
+### Features
+
+* **vault:** persist recovery shares in Secrets Manager ([bcf7072](https://github.com/ReyemTech/nimbus/commit/bcf70720de801d88aa119b72505e0fc050267f3f))
+
 # [3.21.0](https://github.com/ReyemTech/nimbus/compare/v3.20.0...v3.21.0) (2026-11-30)
 
 

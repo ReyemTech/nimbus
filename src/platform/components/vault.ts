@@ -347,7 +347,7 @@ else
   export VAULT_TOKEN="$ROOT_TOKEN"
 fi
 
-${secureRecoveryStorage ? 'if [ -n "$ROOT_TOKEN" ] && [ -n "$RECOVERY_KEYS" ]; then publish_recovery_shares; fi' : ""}
+${secureRecoveryStorage ? 'if [ -n "$RECOVERY_KEYS" ]; then publish_recovery_shares; fi' : ""}
 
 # Wait for unseal (auto-unseal may take a moment)
 echo "Waiting for unseal..."

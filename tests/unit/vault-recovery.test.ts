@@ -301,6 +301,21 @@ describe("Vault AWS recovery storage", () => {
     expect(() => execFileSync("/bin/sh", ["-n"], { input: script })).not.toThrow();
   });
 
+  it("publishes legacy recovery shares without requiring a root token", () => {
+    const script = buildTestBootstrapScript(true);
+    const condition = script.match(/if \[[^\n]+publish_recovery_shares; fi/)?.[0];
+    expect(condition).toBe('if [ -n "$RECOVERY_KEYS" ]; then publish_recovery_shares; fi');
+    if (!condition) throw new Error("Recovery-share publication guard was not generated");
+    expect(script.indexOf(condition)).toBeLessThan(script.indexOf('rm -f "$LEGACY_RECOVERY_FILE"'));
+
+    const called = execFileSync(
+      "/bin/sh",
+      ["-c", `publish_recovery_shares() { printf called; }\n${condition}`],
+      { env: { ...process.env, ROOT_TOKEN: "", RECOVERY_KEYS: "legacy-share" }, encoding: "utf8" }
+    );
+    expect(called).toBe("called");
+  });
+
   it("parses Vault init arrays formatted across multiple JSON lines", () => {
     const script = buildTestBootstrapScript(true);
     const start = script.indexOf("json_array() {");

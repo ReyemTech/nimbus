@@ -24,6 +24,8 @@ let createdCustomResources: Array<{ name: string; args: any; opts?: any }>;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let createdSecrets: Array<{ name: string; args: any }>;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+let createdAwsSecrets: Array<{ name: string; args: any }>;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 let createdIngresses: Array<{ name: string; args: any }>;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let createdIamUsers: Array<{ name: string; args: any }>;
@@ -106,6 +108,13 @@ vi.mock("@pulumi/aws", () => {
       this.secret = mockOutput("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY");
     }
   };
+  const mockSecretsManagerSecret = class {
+    arn = mockOutput("arn:aws:secretsmanager:us-east-1:123456789012:secret:vault/recovery-AbCd");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    constructor(name: string, args: any, _opts?: any) {
+      createdAwsSecrets.push({ name, args });
+    }
+  };
 
   return {
     eks: {
@@ -119,6 +128,10 @@ vi.mock("@pulumi/aws", () => {
       AccessKey: mockAccessKey,
       Role: mockIamRole,
       RolePolicy: mockIamRolePolicy,
+    },
+    secretsmanager: { Secret: mockSecretsManagerSecret },
+    kms: {
+      getKeyOutput: () => ({ arn: mockOutput("arn:aws:kms:us-east-1:123456789012:key/key-id") }),
     },
     getPartitionOutput: () => mockOutput({ partition: "aws" }),
     getCallerIdentityOutput: () => mockOutput({ accountId: "123456789012" }),
@@ -301,6 +314,7 @@ beforeEach(() => {
   createdReleases = [];
   createdCustomResources = [];
   createdSecrets = [];
+  createdAwsSecrets = [];
   createdIngresses = [];
   createdIamUsers = [];
   createdIamPolicies = [];
@@ -1340,6 +1354,110 @@ describe("platform stack — ClusterSecretStore", () => {
 
     const css = createdCustomResources.find((r) => r.args.kind === "ClusterSecretStore");
     expect(css).toBeUndefined();
+  });
+});
+
+describe("platform stack — Vault recovery shares", () => {
+  it("writes recovery material through an EKS sidecar without static credentials or K8s Secrets", () => {
+    const cluster = {
+      ...makeCluster("cac-1"),
+      nativeResource: new aws.eks.Cluster("cac-1", {
+        roleArn: "test-role",
+        vpcConfig: { subnetIds: [] },
+      }),
+    } as unknown as ICluster;
+
+    createPlatformStack("cac-1", {
+      cluster,
+      domain: "reyem.tech",
+      traefik: { enabled: false },
+      certManager: { enabled: false },
+      vault: {
+        enabled: true,
+        autoUnseal: {
+          provider: "awskms",
+          region: "us-east-1",
+          awsProvider: mockProvider(),
+          kmsKeyId: "key-id",
+        },
+        recoveryStorage: {
+          provider: "aws-secrets-manager",
+          secretName: "nimbus/cac-1/vault/recovery-shares",
+        },
+        values: {
+          server: {
+            extraContainers: [{ name: "custom-sidecar" }],
+            volumes: [{ name: "custom-volume", emptyDir: {} }],
+          },
+        },
+      },
+    });
+
+    const vaultRelease = createdReleases.find((release) => release.name === "cac-1-vault");
+    const server = vaultRelease?.args.values.server;
+    const containers = server?.extraContainers as Array<{
+      name: string;
+      image?: string;
+      env?: Array<{ name?: string; value?: unknown }>;
+      args?: unknown[];
+      securityContext?: Record<string, unknown>;
+    }>;
+    const bootstrap = containers?.find((container) => container.name === "bootstrap");
+    const writer = containers?.find((container) => container.name === "recovery-writer");
+    expect(containers?.map((container) => container.name)).toContain("custom-sidecar");
+    expect(server?.volumes).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: "custom-volume" })])
+    );
+    const association = createdPodIdentityAssociations.find(
+      (resource) => resource.args.namespace === "vault"
+    );
+
+    expect(createdAwsSecrets).toHaveLength(1);
+    expect(createdAwsSecrets[0]?.args).not.toHaveProperty("secretString");
+    expect(createdIamUsers).toHaveLength(0);
+    expect(createdIamAccessKeys).toHaveLength(0);
+    expect(
+      createdSecrets.some((secret) => secret.args.metadata?.name === "vault-unseal-credentials")
+    ).toBe(false);
+    expect(server?.serviceAccount.name).toBe("vault");
+    expect(writer?.image).toBe("public.ecr.aws/aws-cli/aws-cli:2.42.7");
+    expect(writer?.securityContext).toMatchObject({
+      runAsNonRoot: true,
+      runAsUser: 10001,
+      runAsGroup: 1000,
+      allowPrivilegeEscalation: false,
+    });
+    expect(writer?.env).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: "AWS_REGION", value: "us-east-1" })])
+    );
+    expect((writer?.args as string[] | undefined)?.[0]).toContain(
+      "aws secretsmanager put-secret-value"
+    );
+    expect((writer?.args as string[] | undefined)?.[0]).toContain("file://$DIR/payload.json");
+    expect(bootstrap?.env).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "NIMBUS_VAULT_RECOVERY_SECRET_ARN" }),
+      ])
+    );
+    expect(server?.volumes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "vault-recovery",
+          emptyDir: { medium: "Memory", sizeLimit: "1Mi" },
+        }),
+      ])
+    );
+    expect(vaultRelease?.opts.dependsOn).toContain(association?.resource);
+    const bootstrapConfig = createdConfigMaps.find(
+      (configMap) => configMap.name === "cac-1-vault-bootstrap-script"
+    );
+    expect(bootstrapConfig?.args.data["bootstrap.sh"]).toContain("vault token revoke -self");
+    expect(bootstrapConfig?.args.data["bootstrap.sh"]).toContain(
+      "unset ROOT_TOKEN VAULT_TOKEN BOOTSTRAP_TOKEN INIT_OUTPUT RECOVERY_KEYS"
+    );
+    expect(bootstrapConfig?.args.data["bootstrap.sh"]).not.toContain(
+      'echo "$ROOT_TOKEN" > "$TOKEN_FILE"'
+    );
   });
 });
 

@@ -20,6 +20,8 @@ export type {
   IVaultUserpassUser,
   IAutoUnsealConfig,
   IAwsKmsUnsealConfig,
+  IAwsSecretsManagerVaultRecoveryStorage,
+  IVaultRecoveryStorageConfig,
   IAzureKeyVaultUnsealConfig,
   IGcpCkmsUnsealConfig,
   IPlatformStackConfig,

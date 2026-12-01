@@ -217,9 +217,34 @@ json_bool() {
   echo "$1" | sed -n 's/.*"'"$2"'"[[:space:]]*:[[:space:]]*\\(true\\|false\\).*/\\1/p' | head -1
 }
 
-# Extract JSON array of strings as comma-separated: json_array '{"k":["a","b"]}' k → a,b
+# Extract a JSON string array as comma-separated values, including Vault's
+# indented -format=json output where array values span multiple lines.
 json_array() {
-  echo "$1" | sed -n 's/.*"'"$2"'"[[:space:]]*:[[:space:]]*\\[\\([^]]*\\)\\].*/\\1/p' | sed 's/"//g; s/ //g' | head -1
+  printf '%s\n' "$1" | awk -v key="$2" '
+    function process_line() {
+      if (index(line, "]")) {
+        line = substr(line, 1, index(line, "]") - 1)
+        finished = 1
+      }
+      gsub(/["[:space:]]/, "", line)
+      sub(/,$/, "", line)
+      if (length(line)) values = values (values ? "," : "") line
+      if (finished) {
+        print values
+        exit
+      }
+    }
+    !inside && index($0, key) && index($0, "[") {
+      inside = 1
+      line = substr($0, index($0, "[") + 1)
+      process_line()
+      next
+    }
+    inside {
+      line = $0
+      process_line()
+    }
+  '
 }
 
 # Short-lived token projected specifically for Vault authentication.

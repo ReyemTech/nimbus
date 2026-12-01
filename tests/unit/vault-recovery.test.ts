@@ -301,6 +301,29 @@ describe("Vault AWS recovery storage", () => {
     expect(() => execFileSync("/bin/sh", ["-n"], { input: script })).not.toThrow();
   });
 
+  it("parses Vault init arrays formatted across multiple JSON lines", () => {
+    const script = buildTestBootstrapScript(true);
+    const start = script.indexOf("json_array() {");
+    const end = script.indexOf("\n}", start) + 2;
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const jsonArrayFunction = script.slice(start, end);
+    const initOutput = JSON.stringify(
+      {
+        recovery_keys_b64: ["Zmlyc3Q=", "c2Vjb25k=", "dGhpcmQ="],
+        root_token: "sensitive-token",
+      },
+      null,
+      2
+    );
+    const parsed = execFileSync(
+      "/bin/sh",
+      ["-c", `${jsonArrayFunction}\njson_array "$INIT_OUTPUT" recovery_keys_b64`],
+      { env: { ...process.env, INIT_OUTPUT: initOutput }, encoding: "utf8" }
+    ).trim();
+    expect(parsed).toBe("Zmlyc3Q=,c2Vjb25k=,dGhpcmQ=");
+  });
+
   it("serializes recovery shares as a valid JSON array", () => {
     const script = buildTestBootstrapScript(true);
     const start = script.indexOf("  KEY_VALUES=");

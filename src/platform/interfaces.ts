@@ -217,6 +217,8 @@ export interface IVaultConfig extends IPlatformComponentConfig {
   readonly secretMount?: string;
   /** Exact KV-v2 paths ESO may read, relative to `secretMount`. Required with ESO. */
   readonly esoSecretPaths?: ReadonlyArray<string>;
+  /** Grant ESO read-only access to every KV-v2 data path under `secretMount`. Default: false. */
+  readonly esoReadAllSecrets?: boolean;
   /** Audience requested for the ESO ServiceAccount token. Default: "vault". */
   readonly esoKubernetesAuthAudience?: string;
   /** Declaratively managed Vault userpass users. Passwords must be Pulumi secrets. */

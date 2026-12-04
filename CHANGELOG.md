@@ -3,6 +3,7 @@
 ### Features
 
 * **platform:** support declared Vault userpass ACL policies
+* **vault:** add opt-in read access for ESO across the KV-v2 mount
 
 # [3.22.0](https://github.com/ReyemTech/nimbus/compare/v3.21.0...v3.22.0) (2026-12-01)
 

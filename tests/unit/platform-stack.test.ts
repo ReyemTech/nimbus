@@ -1531,6 +1531,56 @@ describe("platform stack — ClusterSecretStore", () => {
     ).toThrow(/esoSecretPaths/);
   });
 
+  it("keeps ESO secret reads denied by default when no path allowlist is configured", () => {
+    createPlatformStack("test", {
+      cluster: makeCluster("test"),
+      domain: "reyem.tech",
+      certManager: { enabled: false },
+      vault: { enabled: true },
+    });
+
+    const bootstrap = createdConfigMaps.find(
+      (resource) => resource.name === "test-vault-bootstrap-script"
+    );
+    if (!bootstrap) throw new Error("Vault bootstrap ConfigMap was not created");
+    const script = bootstrap.args.data["bootstrap.sh"] as string;
+    expect(script).toContain('path "secret/data/*" { capabilities = ["deny"] }');
+  });
+
+  it("opts ESO into read-only access to all KV-v2 data under the configured mount", () => {
+    createPlatformStack("test", {
+      cluster: makeCluster("test"),
+      domain: "reyem.tech",
+      certManager: { enabled: false },
+      vault: {
+        enabled: true,
+        secretMount: "kv-prod",
+        esoReadAllSecrets: true,
+      },
+      externalSecrets: { enabled: true },
+    });
+
+    const bootstrap = createdConfigMaps.find((resource) =>
+      resource.name.startsWith("test-vault-bootstrap-")
+    );
+    if (!bootstrap) throw new Error("Vault bootstrap ConfigMap was not created");
+    const script = bootstrap.args.data["bootstrap.sh"] as string;
+    const esoPolicy = script.match(/vault policy write eso - <<'EOPOLICY'\n([\s\S]*?)\nEOPOLICY/);
+    expect(esoPolicy?.[1]).toBe('path "kv-prod/data/*" { capabilities = ["read"] }');
+    expect(esoPolicy?.[1]).not.toMatch(/metadata|list|create|update|delete|write/);
+  });
+
+  it("requires the bootstrap sidecar for read-all ESO access", () => {
+    expect(() =>
+      createPlatformStack("test", {
+        cluster: makeCluster("test"),
+        domain: "reyem.tech",
+        certManager: { enabled: false },
+        vault: { enabled: true, bootstrap: false, esoReadAllSecrets: true },
+      })
+    ).toThrow(/esoReadAllSecrets requires the Vault bootstrap sidecar/);
+  });
+
   it("rejects Vault ESO paths that could escape the generated policy", () => {
     expect(() =>
       createPlatformStack("test", {

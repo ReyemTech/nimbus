@@ -458,6 +458,21 @@ const platform = cluster.createPlatformStack("reyemtech", {
 });
 ```
 
+For stacks where ESO must read secrets across the configured mount, set
+`vault.esoReadAllSecrets: true` and omit `esoSecretPaths`. Nimbus then grants the ESO
+Kubernetes-auth role exactly `read` on `<secretMount>/data/*`; the default remains deny
+until explicit paths are configured. This opt-in is broader than a path allowlist and
+does not grant access to KV metadata, listing, or secret writes/deletes. It requires the
+Vault bootstrap sidecar (`bootstrap` must not be `false`).
+
+```typescript
+vault: {
+  enabled: true,
+  secretMount: "secret",
+  esoReadAllSecrets: true,
+},
+```
+
 ### Custom userpass policies
 
 Declare named ACL policies under `vault.userpassPolicies`. Nimbus writes them idempotently

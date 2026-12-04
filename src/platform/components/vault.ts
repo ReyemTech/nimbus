@@ -129,7 +129,14 @@ function validateUserpassUsers(users: NonNullable<IVaultConfig["userpassUsers"]>
   }
 }
 
-function buildEsoPolicy(paths: ReadonlyArray<string>, secretMount: string): string {
+function buildEsoPolicy(
+  paths: ReadonlyArray<string>,
+  secretMount: string,
+  readAllSecrets = false
+): string {
+  if (readAllSecrets) {
+    return `path "${secretMount}/data/*" { capabilities = ["read"] }`;
+  }
   if (paths.length === 0) {
     return `# No secret reads are granted until esoSecretPaths is configured.\npath "${secretMount}/data/*" { capabilities = ["deny"] }`;
   }
@@ -208,7 +215,8 @@ export function buildVaultBootstrapScript(
   secretMount: string,
   userpassUsers: NonNullable<IVaultConfig["userpassUsers"]>,
   secureRecoveryStorage = false,
-  userpassPolicies?: Readonly<Record<string, ReadonlyArray<IVaultPolicyRule>>>
+  userpassPolicies?: Readonly<Record<string, ReadonlyArray<IVaultPolicyRule>>>,
+  esoReadAllSecrets = false
 ): string {
   validateEsoPaths(esoSecretPaths);
   validateSecretMount(secretMount);
@@ -224,7 +232,7 @@ export function buildVaultBootstrapScript(
   ) {
     throw new Error(`Invalid Vault service account name "${vaultServiceAccountName}".`);
   }
-  const esoPolicy = buildEsoPolicy(esoSecretPaths, secretMount);
+  const esoPolicy = buildEsoPolicy(esoSecretPaths, secretMount, esoReadAllSecrets);
   const vaultPolicies = renderVaultPolicies(userpassPolicies);
   const userpassCommands = userpassUsers
     .map(
@@ -909,6 +917,9 @@ export function deployVault(
   if (config.recoveryStorage && !bootstrap) {
     throw new Error("Vault recovery storage requires the Vault bootstrap sidecar.");
   }
+  if (config.esoReadAllSecrets && !bootstrap) {
+    throw new Error("esoReadAllSecrets requires the Vault bootstrap sidecar.");
+  }
   const esoSecretPaths = [...new Set(config.esoSecretPaths ?? [])].sort();
   const esoAudience = config.esoKubernetesAuthAudience ?? DEFAULT_ESO_AUDIENCE;
   const secretMount = config.secretMount ?? "secret";
@@ -955,7 +966,8 @@ export function deployVault(
     secretMount,
     userpassUsers,
     Boolean(config.recoveryStorage),
-    config.userpassPolicies
+    config.userpassPolicies,
+    config.esoReadAllSecrets
   );
   const bootstrapConfigMapName = `vault-bootstrap-${createHash("sha256").update(bootstrapScript).digest("hex").slice(0, 12)}`;
 

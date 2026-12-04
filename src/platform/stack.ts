@@ -100,6 +100,7 @@ function deployToCluster(
     config.vault?.enabled &&
     config.vault.bootstrap !== false &&
     config.externalSecrets?.enabled &&
+    !config.vault.esoReadAllSecrets &&
     !config.vault.esoSecretPaths?.length
   ) {
     throw new Error(

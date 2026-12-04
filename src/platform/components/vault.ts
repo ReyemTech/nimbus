@@ -9,7 +9,12 @@ import * as k8s from "@pulumi/kubernetes";
 import * as pulumi from "@pulumi/pulumi";
 import { createHash } from "node:crypto";
 import type { ICluster } from "../../cluster";
-import type { IPlatformComponentConfig, IVaultConfig } from "../interfaces";
+import type {
+  IPlatformComponentConfig,
+  IVaultConfig,
+  IVaultPolicyCapability,
+  IVaultPolicyRule,
+} from "../interfaces";
 import { buildPodDisruptionBudgetSpec, resolvePodDisruptionBudget } from "../../availability";
 import { ensureNamespace } from "../../utils/ensure-namespace";
 import { chartPodPlacement } from "./scheduling";
@@ -21,6 +26,27 @@ import {
 
 /** Number of Vault replicas in HA mode (Raft consensus requires odd count). */
 const VAULT_HA_REPLICAS = 3;
+const VAULT_POLICY_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const VAULT_POLICY_PATH_PATTERN = /^[A-Za-z0-9_./*-]+$/;
+const VAULT_RESERVED_POLICY_NAMES = new Set([
+  "default",
+  "root",
+  "eso",
+  "read-all-secrets",
+  "user-policy",
+  "vault-bootstrap",
+  "vault-root-recovery",
+]);
+const VAULT_POLICY_CAPABILITIES = new Set<IVaultPolicyCapability>([
+  "create",
+  "read",
+  "update",
+  "delete",
+  "list",
+  "sudo",
+  "patch",
+  "deny",
+]);
 
 /**
  * Bootstrap script for the Vault sidecar container.
@@ -103,7 +129,14 @@ function validateUserpassUsers(users: NonNullable<IVaultConfig["userpassUsers"]>
   }
 }
 
-function buildEsoPolicy(paths: ReadonlyArray<string>, secretMount: string): string {
+function buildEsoPolicy(
+  paths: ReadonlyArray<string>,
+  secretMount: string,
+  readAllSecrets = false
+): string {
+  if (readAllSecrets) {
+    return `path "${secretMount}/data/*" { capabilities = ["read"] }`;
+  }
   if (paths.length === 0) {
     return `# No secret reads are granted until esoSecretPaths is configured.\npath "${secretMount}/data/*" { capabilities = ["deny"] }`;
   }
@@ -112,13 +145,78 @@ function buildEsoPolicy(paths: ReadonlyArray<string>, secretMount: string): stri
     .join("\n");
 }
 
+/** Validate policy inputs before rendering them into shell and HCL source. */
+function renderVaultPolicies(
+  policies: Readonly<Record<string, ReadonlyArray<IVaultPolicyRule>>> | undefined
+): { readonly commands: string; readonly bootstrapRules: string } {
+  if (!policies)
+    return { commands: "# No Nimbus custom Vault policies configured", bootstrapRules: "" };
+
+  const entries = Object.entries(policies);
+  const seenNames = new Set<string>();
+  const rendered = entries.map(([name, rules], index) => {
+    if (!VAULT_POLICY_NAME_PATTERN.test(name)) {
+      throw new Error(`Invalid Vault policy name: ${name}`);
+    }
+    const normalizedName = name.toLowerCase();
+    if (VAULT_RESERVED_POLICY_NAMES.has(normalizedName)) {
+      throw new Error(`Vault policy name is reserved: ${name}`);
+    }
+    if (seenNames.has(normalizedName)) {
+      throw new Error(`Duplicate Vault policy name after case normalization: ${name}`);
+    }
+    seenNames.add(normalizedName);
+    if (!Array.isArray(rules) || rules.length === 0) {
+      throw new Error(`Vault policy ${name} must define at least one path rule`);
+    }
+
+    const renderedRules = rules.map((rule: IVaultPolicyRule) => {
+      if (!rule || typeof rule.path !== "string" || !VAULT_POLICY_PATH_PATTERN.test(rule.path)) {
+        throw new Error(`Invalid path in Vault policy ${name}`);
+      }
+      if (
+        rule.path.split("/").some((segment) => segment === "." || segment === "..") ||
+        !Array.isArray(rule.capabilities) ||
+        rule.capabilities.length === 0 ||
+        rule.capabilities.some((capability) => !VAULT_POLICY_CAPABILITIES.has(capability))
+      ) {
+        throw new Error(`Invalid capabilities or path in Vault policy ${name}`);
+      }
+
+      const capabilities = [...new Set(rule.capabilities)];
+      return `path "${rule.path}" { capabilities = [${capabilities.map((capability) => `"${capability}"`).join(", ")}] }`;
+    });
+
+    // Names and delimiters are constrained; the body contains only validated HCL tokens.
+    const delimiter = `NIMBUS_VAULT_POLICY_${index}`;
+    const command = [
+      `vault policy write ${name} - <<'${delimiter}'`,
+      ...renderedRules,
+      delimiter,
+    ].join("\n");
+    return { name, command };
+  });
+
+  return {
+    commands: rendered.map(({ command }) => command).join("\n\n"),
+    bootstrapRules: entries
+      .map(
+        ([name]) =>
+          `path "sys/policies/acl/${name}" { capabilities = ["create", "read", "update"] }`
+      )
+      .join("\n"),
+  };
+}
+
 export function buildVaultBootstrapScript(
   esoSecretPaths: ReadonlyArray<string>,
   esoAudience: string,
   vaultServiceAccountName: string,
   secretMount: string,
   userpassUsers: NonNullable<IVaultConfig["userpassUsers"]>,
-  secureRecoveryStorage = false
+  secureRecoveryStorage = false,
+  userpassPolicies?: Readonly<Record<string, ReadonlyArray<IVaultPolicyRule>>>,
+  esoReadAllSecrets = false
 ): string {
   validateEsoPaths(esoSecretPaths);
   validateSecretMount(secretMount);
@@ -134,7 +232,8 @@ export function buildVaultBootstrapScript(
   ) {
     throw new Error(`Invalid Vault service account name "${vaultServiceAccountName}".`);
   }
-  const esoPolicy = buildEsoPolicy(esoSecretPaths, secretMount);
+  const esoPolicy = buildEsoPolicy(esoSecretPaths, secretMount, esoReadAllSecrets);
+  const vaultPolicies = renderVaultPolicies(userpassPolicies);
   const userpassCommands = userpassUsers
     .map(
       (user, index) => `  if ! vault write "auth/userpass/users/${user.username}" \\
@@ -411,6 +510,7 @@ path "sys/policies/acl/vault-root-recovery" { capabilities = ["create", "read", 
 path "sys/policies/acl/vault-bootstrap" { capabilities = ["create", "read", "update"] }
 path "sys/auth/userpass" { capabilities = ["create", "read", "update", "sudo"] }
 path "auth/userpass/users/*" { capabilities = ["create", "read", "update"] }
+${vaultPolicies.bootstrapRules}
 EOPOLICY
 
 # A separate, short-lived role permits only the authenticated root-generation
@@ -465,6 +565,8 @@ echo "ESO policy and role ready"
 vault policy write user-policy - <<'EOPOLICY'
 path "${secretMount}/data/*" { capabilities = ["create", "read", "update", "delete", "list"] }
 EOPOLICY
+
+${vaultPolicies.commands}
 
 ${userpassSetup}
 
@@ -815,6 +917,9 @@ export function deployVault(
   if (config.recoveryStorage && !bootstrap) {
     throw new Error("Vault recovery storage requires the Vault bootstrap sidecar.");
   }
+  if (config.esoReadAllSecrets && !bootstrap) {
+    throw new Error("esoReadAllSecrets requires the Vault bootstrap sidecar.");
+  }
   const esoSecretPaths = [...new Set(config.esoSecretPaths ?? [])].sort();
   const esoAudience = config.esoKubernetesAuthAudience ?? DEFAULT_ESO_AUDIENCE;
   const secretMount = config.secretMount ?? "secret";
@@ -837,6 +942,11 @@ export function deployVault(
       "Vault userpassUsers require the Vault bootstrap sidecar; set bootstrap to true or omit it."
     );
   }
+  if (Object.keys(config.userpassPolicies ?? {}).length > 0 && config.bootstrap === false) {
+    throw new Error(
+      "Vault userpassPolicies require the Vault bootstrap sidecar; set bootstrap to true or omit them."
+    );
+  }
   const customServerValues = (config.values?.server as Record<string, unknown> | undefined) ?? {};
   const customServiceAccountValues =
     (customServerValues["serviceAccount"] as Record<string, unknown> | undefined) ?? {};
@@ -855,7 +965,9 @@ export function deployVault(
     vaultServiceAccountName,
     secretMount,
     userpassUsers,
-    Boolean(config.recoveryStorage)
+    Boolean(config.recoveryStorage),
+    config.userpassPolicies,
+    config.esoReadAllSecrets
   );
   const bootstrapConfigMapName = `vault-bootstrap-${createHash("sha256").update(bootstrapScript).digest("hex").slice(0, 12)}`;
 

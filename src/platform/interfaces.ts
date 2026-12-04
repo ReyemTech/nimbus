@@ -217,10 +217,14 @@ export interface IVaultConfig extends IPlatformComponentConfig {
   readonly secretMount?: string;
   /** Exact KV-v2 paths ESO may read, relative to `secretMount`. Required with ESO. */
   readonly esoSecretPaths?: ReadonlyArray<string>;
+  /** Grant ESO read-only access to every KV-v2 data path under `secretMount`. Default: false. */
+  readonly esoReadAllSecrets?: boolean;
   /** Audience requested for the ESO ServiceAccount token. Default: "vault". */
   readonly esoKubernetesAuthAudience?: string;
   /** Declaratively managed Vault userpass users. Passwords must be Pulumi secrets. */
   readonly userpassUsers?: ReadonlyArray<IVaultUserpassUser>;
+  /** Named ACL policies created by bootstrap. They are never attached automatically. */
+  readonly userpassPolicies?: Readonly<Record<string, ReadonlyArray<IVaultPolicyRule>>>;
 }
 
 /** A Vault userpass account reconciled by the Vault bootstrap sidecar. */
@@ -232,6 +236,23 @@ export interface IVaultUserpassUser {
   /** Explicit Vault ACL policies granted to tokens issued at login. */
   readonly policies: ReadonlyArray<string>;
 }
+
+/** One path and its allowed Vault ACL capabilities. */
+export interface IVaultPolicyRule {
+  readonly path: string;
+  readonly capabilities: ReadonlyArray<IVaultPolicyCapability>;
+}
+
+/** Vault ACL capabilities accepted in declarative policy rules. */
+export type IVaultPolicyCapability =
+  | "create"
+  | "read"
+  | "update"
+  | "delete"
+  | "list"
+  | "sudo"
+  | "patch"
+  | "deny";
 
 /** Image pull secret configuration for private registries. */
 export interface IImagePullSecret {

@@ -18,6 +18,8 @@ export type {
   IHeadlampConfig,
   IVaultConfig,
   IVaultUserpassUser,
+  IVaultPolicyRule,
+  IVaultPolicyCapability,
   IAutoUnsealConfig,
   IAwsKmsUnsealConfig,
   IAwsSecretsManagerVaultRecoveryStorage,

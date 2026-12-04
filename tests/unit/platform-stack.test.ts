@@ -373,6 +373,181 @@ describe("platform stack — ArgoCD values", () => {
   });
 });
 
+describe("platform stack — Vault custom userpass policies", () => {
+  it("writes declared custom policies in the bootstrap script without attaching them implicitly", () => {
+    createPlatformStack("test", {
+      cluster: makeCluster("test"),
+      domain: "example.com",
+      traefik: { enabled: false },
+      certManager: { enabled: false },
+      vault: {
+        enabled: true,
+        userpassPolicies: {
+          "app-read-write": [
+            { path: "secret/data/apps/*", capabilities: ["create", "read", "update"] },
+            { path: "secret/metadata/apps/*", capabilities: ["list", "read"] },
+          ],
+        },
+      },
+    });
+
+    const script = createdConfigMaps.find((map) => map.name === "test-vault-bootstrap-script")?.args
+      .data["bootstrap.sh"] as string;
+    expect(script).toContain("vault policy write app-read-write - <<'NIMBUS_VAULT_POLICY_0'");
+    expect(script).toContain(
+      'path "secret/data/apps/*" { capabilities = ["create", "read", "update"] }'
+    );
+    expect(script).toContain('path "secret/metadata/apps/*" { capabilities = ["list", "read"] }');
+    expect(script.indexOf('path "sys/policies/acl/app-read-write"')).toBeLessThan(
+      script.indexOf("vault policy write app-read-write")
+    );
+    expect(script.indexOf("vault policy write app-read-write")).toBeLessThan(
+      script.indexOf("# No Nimbus-managed userpass users are configured")
+    );
+    expect(script).not.toContain('token_policies="app-read-write"');
+    const customPolicyBody = script.match(
+      /vault policy write app-read-write - <<'NIMBUS_VAULT_POLICY_0'\n([\s\S]*?)\nNIMBUS_VAULT_POLICY_0/
+    )?.[1];
+    expect(customPolicyBody).toBeDefined();
+    expect(customPolicyBody).not.toMatch(/delete/);
+    expect(script).toContain("vault policy write read-all-secrets");
+    expect(script).toContain("vault policy write user-policy");
+  });
+
+  it("rejects policy names and paths that could inject shell or HCL", () => {
+    expect(() =>
+      createPlatformStack("test", {
+        cluster: makeCluster("test"),
+        domain: "example.com",
+        traefik: { enabled: false },
+        certManager: { enabled: false },
+        vault: {
+          enabled: true,
+          userpassPolicies: {
+            'bad"; touch /tmp/pwned': [
+              { path: 'secret/data/*" }\npath "*', capabilities: ["read"] },
+            ],
+          },
+        },
+      })
+    ).toThrow(/Invalid Vault policy name/);
+  });
+
+  it("rejects unsupported capabilities and unsafe paths", () => {
+    const deploy = (path: string, capabilities: string[]) =>
+      createPlatformStack("test", {
+        cluster: makeCluster("test"),
+        domain: "example.com",
+        traefik: { enabled: false },
+        certManager: { enabled: false },
+        vault: {
+          enabled: true,
+          userpassPolicies: {
+            "custom-policy": [{ path, capabilities: capabilities as ["read"] }],
+          },
+        },
+      });
+
+    expect(() => deploy('secret/data/*"', ["read"])).toThrow(/Invalid path/);
+    expect(() => deploy("secret/data/*", ["read", "execute"])).toThrow(/Invalid capabilities/);
+    expect(() => deploy("secret/../sys/policies/*", ["read"])).toThrow(
+      /Invalid capabilities or path/
+    );
+  });
+
+  it("keeps built-in policies and adds no custom policy when omitted", () => {
+    createPlatformStack("test", {
+      cluster: makeCluster("test"),
+      domain: "example.com",
+      traefik: { enabled: false },
+      certManager: { enabled: false },
+      vault: { enabled: true },
+    });
+
+    const script = createdConfigMaps.find((map) => map.name === "test-vault-bootstrap-script")?.args
+      .data["bootstrap.sh"] as string;
+    expect(script).toContain("vault policy write read-all-secrets");
+    expect(script).toContain("vault policy write user-policy");
+    expect(script).not.toContain("vault policy write custom-policy");
+  });
+
+  it("rejects custom definitions that shadow built-in or system policies", () => {
+    for (const name of [
+      "default",
+      "root",
+      "eso",
+      "read-all-secrets",
+      "user-policy",
+      "vault-bootstrap",
+      "vault-root-recovery",
+    ]) {
+      expect(() =>
+        createPlatformStack("test", {
+          cluster: makeCluster("test"),
+          domain: "example.com",
+          traefik: { enabled: false },
+          certManager: { enabled: false },
+          vault: {
+            enabled: true,
+            userpassPolicies: {
+              [name]: [{ path: "secret/data/*", capabilities: ["read"] }],
+            },
+          },
+        })
+      ).toThrow(/Vault policy name is reserved/);
+    }
+  });
+
+  it("attaches custom and external userpass policies by their existing names", () => {
+    createPlatformStack("test", {
+      cluster: makeCluster("test"),
+      domain: "example.com",
+      traefik: { enabled: false },
+      certManager: { enabled: false },
+      vault: {
+        enabled: true,
+        userpassPolicies: {
+          "read-write-all-secrets": [
+            { path: "secret/data/*", capabilities: ["create", "read", "update"] },
+          ],
+        },
+        userpassUsers: [
+          {
+            username: "app",
+            password: "secret-password",
+            policies: ["read-write-all-secrets", "external-policy"],
+          },
+        ],
+      },
+    });
+
+    const script = createdConfigMaps.find((map) => map.name === "test-vault-bootstrap-script")?.args
+      .data["bootstrap.sh"] as string;
+    expect(script).toContain('token_policies="external-policy,read-write-all-secrets"');
+    expect(script.indexOf("vault policy write read-write-all-secrets")).toBeLessThan(
+      script.indexOf('token_policies="external-policy,read-write-all-secrets"')
+    );
+  });
+
+  it("requires bootstrap when custom policies are declared", () => {
+    expect(() =>
+      createPlatformStack("test", {
+        cluster: makeCluster("test"),
+        domain: "example.com",
+        traefik: { enabled: false },
+        certManager: { enabled: false },
+        vault: {
+          enabled: true,
+          bootstrap: false,
+          userpassPolicies: {
+            "custom-policy": [{ path: "secret/data/*", capabilities: ["read"] }],
+          },
+        },
+      })
+    ).toThrow(/userpassPolicies require the Vault bootstrap sidecar/);
+  });
+});
+
 describe("platform stack — Headlamp dashboard", () => {
   it("does not install Headlamp unless enabled", () => {
     const platform = createPlatformStack("test", {

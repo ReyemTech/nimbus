@@ -458,6 +458,39 @@ const platform = cluster.createPlatformStack("reyemtech", {
 });
 ```
 
+### Custom userpass policies
+
+Declare named ACL policies under `vault.userpassPolicies`. Nimbus writes them idempotently
+in the bootstrap sidecar before it reconciles `userpassUsers`. Custom policies are not
+attached automatically: include their names in each user's `policies` array. Existing
+references to Vault policies managed outside Nimbus remain supported.
+
+This KV-v2 example grants create/read/update for secret data and list/read for metadata,
+without granting deletion:
+
+```typescript
+vault: {
+  enabled: true,
+  userpassPolicies: {
+    "read-write-all-secrets": [
+      { path: "secret/data/*", capabilities: ["create", "read", "update"] },
+      { path: "secret/metadata/*", capabilities: ["list", "read"] },
+    ],
+  },
+  userpassUsers: [
+    {
+      username: "app",
+      password: config.requireSecret("appVaultPassword"),
+      policies: ["read-write-all-secrets", "read-all-secrets"],
+    },
+  ],
+}
+```
+
+Policy names, paths, and capabilities are validated before generating the bootstrap script.
+Reserved Vault and Nimbus policy names cannot be redefined. Omitting `userpassPolicies`
+preserves the built-in `read-all-secrets` and `user-policy` policies.
+
 ### Retain an AWS KMS key during a seal migration
 
 When Vault must temporarily use an external KMS key while preserving its

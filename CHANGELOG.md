@@ -1,3 +1,17 @@
+# [3.23.0](https://github.com/ReyemTech/nimbus/compare/v3.22.0...v3.23.0) (2026-12-04)
+
+
+### Bug Fixes
+
+* **platform:** export Vault policy types from root ([6eb61cc](https://github.com/ReyemTech/nimbus/commit/6eb61cc6a2d28c69f19f43e40c5382770498d0cb))
+* **vault:** reject normalized policy name collisions ([a9a71b9](https://github.com/ReyemTech/nimbus/commit/a9a71b951326c7c4b792b1e16e368ad56e10158c))
+
+
+### Features
+
+* **platform:** add declared Vault ACL policies ([5753bb6](https://github.com/ReyemTech/nimbus/commit/5753bb6e17625c6cf0c2a622d7e37b7b5a27974d))
+* **vault:** add opt-in ESO read-all access ([aeeba04](https://github.com/ReyemTech/nimbus/commit/aeeba04b11bc145018193ae810f83c0a1f40a429))
+
 # Unreleased
 
 ### Features

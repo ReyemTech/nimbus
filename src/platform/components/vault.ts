@@ -146,13 +146,19 @@ function renderVaultPolicies(
     return { commands: "# No Nimbus custom Vault policies configured", bootstrapRules: "" };
 
   const entries = Object.entries(policies);
+  const seenNames = new Set<string>();
   const rendered = entries.map(([name, rules], index) => {
     if (!VAULT_POLICY_NAME_PATTERN.test(name)) {
       throw new Error(`Invalid Vault policy name: ${name}`);
     }
-    if (VAULT_RESERVED_POLICY_NAMES.has(name)) {
+    const normalizedName = name.toLowerCase();
+    if (VAULT_RESERVED_POLICY_NAMES.has(normalizedName)) {
       throw new Error(`Vault policy name is reserved: ${name}`);
     }
+    if (seenNames.has(normalizedName)) {
+      throw new Error(`Duplicate Vault policy name after case normalization: ${name}`);
+    }
+    seenNames.add(normalizedName);
     if (!Array.isArray(rules) || rules.length === 0) {
       throw new Error(`Vault policy ${name} must define at least one path rule`);
     }

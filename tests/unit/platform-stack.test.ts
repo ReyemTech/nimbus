@@ -474,12 +474,19 @@ describe("platform stack — Vault custom userpass policies", () => {
   it("rejects custom definitions that shadow built-in or system policies", () => {
     for (const name of [
       "default",
+      "Default",
       "root",
+      "ROOT",
       "eso",
+      "ESO",
       "read-all-secrets",
+      "Read-All-Secrets",
       "user-policy",
+      "User-Policy",
       "vault-bootstrap",
+      "Vault-Bootstrap",
       "vault-root-recovery",
+      "Vault-Root-Recovery",
     ]) {
       expect(() =>
         createPlatformStack("test", {
@@ -496,6 +503,24 @@ describe("platform stack — Vault custom userpass policies", () => {
         })
       ).toThrow(/Vault policy name is reserved/);
     }
+  });
+
+  it("rejects custom policy names that collide after Vault case normalization", () => {
+    expect(() =>
+      createPlatformStack("test", {
+        cluster: makeCluster("test"),
+        domain: "example.com",
+        traefik: { enabled: false },
+        certManager: { enabled: false },
+        vault: {
+          enabled: true,
+          userpassPolicies: {
+            "App-Policy": [{ path: "secret/data/apps/*", capabilities: ["read"] }],
+            "app-policy": [{ path: "secret/data/other/*", capabilities: ["read"] }],
+          },
+        },
+      })
+    ).toThrow(/duplicate.*policy|policy.*duplicate/i);
   });
 
   it("attaches custom and external userpass policies by their existing names", () => {

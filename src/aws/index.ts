@@ -17,6 +17,7 @@ export {
   type IEksPodIdentityAddonOptions,
   type IEksServiceAccountRoleAddonOptions,
   type IEksOptions,
+  type IClusterAutoscalerOptions,
 } from "./cluster";
 export { createRoute53Dns } from "./dns";
 export { createAwsSecrets } from "./secrets";

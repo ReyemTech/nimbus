@@ -8,7 +8,12 @@
  */
 
 import type * as pulumi from "@pulumi/pulumi";
-import type { IEksAwsAddons, IEksCommunityAddons, IEksMetricsServerOptions } from "../aws/cluster";
+import type {
+  IClusterAutoscalerOptions,
+  IEksAwsAddons,
+  IEksCommunityAddons,
+  IEksMetricsServerOptions,
+} from "../aws/cluster";
 import type { CloudArg, CloudProvider, CloudTarget } from "../types";
 
 /** AWS-specific options passed through factory functions. */
@@ -53,11 +58,7 @@ export interface IAwsProviderOptions {
   /** Opt in to the EKS community Metrics Server add-on. */
   readonly metricsServer?: boolean | IEksMetricsServerOptions;
   /** Install/configure the shared Cluster Autoscaler for selected EKS pools. */
-  readonly clusterAutoscaler?: {
-    readonly version?: pulumi.Input<string>;
-    /** Existing cluster OIDC provider ARN; Nimbus creates one when omitted. */
-    readonly oidcProviderArn?: pulumi.Input<string>;
-  };
+  readonly clusterAutoscaler?: IClusterAutoscalerOptions;
   /** Install/configure the shared Karpenter controller and Spot handling. */
   readonly karpenter?: {
     readonly version?: pulumi.Input<string>;

@@ -11,6 +11,58 @@ const base = {
 } satisfies IClusterConfig;
 
 describe("EKS node pool scaling validation", () => {
+  it("validates typed Cluster Autoscaler controls and custom args", () => {
+    const caConfig = {
+      ...base,
+      nodePools: [
+        legacyPool,
+        { ...legacyPool, name: "workers", scaling: { mode: "cluster-autoscaler" as const } },
+      ],
+    } satisfies IClusterConfig;
+    const caOptions = { autoscalerControllerNodePoolName: "steady" };
+    expect(() =>
+      validateEksNodePoolScaling(caConfig, {
+        ...caOptions,
+        clusterAutoscaler: {
+          expander: "least-waste",
+          maxNodesTotal: 50,
+          scaleDownUnneededTime: "1h30m",
+          extraArgs: { "max-bulk-mutate-requests": 10, "skip-nodes-with-system-pods": false },
+        },
+      })
+    ).not.toThrow();
+    expect(() =>
+      validateEksNodePoolScaling(caConfig, {
+        ...caOptions,
+        clusterAutoscaler: { expander: "unknown" as never },
+      })
+    ).toThrow(/expander/);
+    expect(() =>
+      validateEksNodePoolScaling(caConfig, {
+        ...caOptions,
+        clusterAutoscaler: { maxNodesTotal: 0 },
+      })
+    ).toThrow(/positive integer/);
+    expect(() =>
+      validateEksNodePoolScaling(caConfig, {
+        ...caOptions,
+        clusterAutoscaler: { scaleDownDelayAfterAdd: "soon" },
+      })
+    ).toThrow(/Go duration/);
+    expect(() =>
+      validateEksNodePoolScaling(caConfig, {
+        ...caOptions,
+        clusterAutoscaler: { extraArgs: { "aws-region": "us-east-1" } },
+      })
+    ).toThrow(/Nimbus-owned/);
+    expect(() =>
+      validateEksNodePoolScaling(caConfig, {
+        ...caOptions,
+        clusterAutoscaler: { extraArgs: { "--invalid": true } },
+      })
+    ).toThrow(/Invalid/);
+  });
+
   it("accepts legacy and fixed managed pools", () => {
     expect(() => validateEksNodePoolScaling(base, {})).not.toThrow();
     expect(() =>

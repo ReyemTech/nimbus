@@ -23,6 +23,7 @@ export function isManagedPool(pool: IClusterConfig["nodePools"][number]): pool i
 
 /** Reject unsafe or ambiguous autoscaler ownership before registering AWS resources. */
 export function validateEksNodePoolScaling(config: IClusterConfig, options: IEksOptions): void {
+  validateClusterAutoscalerOptions(options.clusterAutoscaler);
   const names = new Set<string>();
   const controllersEnabled = config.nodePools.some(
     (pool) => pool.scaling?.mode === "cluster-autoscaler" || isKarpenterPool(pool)
@@ -82,6 +83,74 @@ export function validateEksNodePoolScaling(config: IClusterConfig, options: IEks
       throw new Error(
         "autoscalerControllerNodePoolName must name an on-demand managed node pool with at least one guaranteed node."
       );
+    }
+  }
+}
+
+const CA_EXPANDERS = new Set(["random", "most-pods", "least-waste", "priority"]);
+const CA_RESERVED_ARGS = new Set([
+  "aws-region",
+  "awsRegion",
+  "cloud-provider",
+  "cluster-name",
+  "clusterName",
+  "node-group-auto-discovery",
+  "nodeGroupAutoDiscovery",
+  "skip-nodes-with-local-storage",
+  "skipNodesWithLocalStorage",
+  "balance-similar-node-groups",
+  "balanceSimilarNodeGroups",
+  "expander",
+  "max-nodes-total",
+  "maxNodesTotal",
+  "scale-down-enabled",
+  "scaleDownEnabled",
+  "scale-down-unneeded-time",
+  "scaleDownUnneededTime",
+  "scale-down-delay-after-add",
+  "scaleDownDelayAfterAdd",
+  "scale-down-delay-after-delete",
+  "scaleDownDelayAfterDelete",
+  "scale-down-delay-after-failure",
+  "scaleDownDelayAfterFailure",
+]);
+
+function validateClusterAutoscalerOptions(
+  options: NonNullable<IEksOptions["clusterAutoscaler"]> | undefined
+): void {
+  if (!options) return;
+  if (options.expander !== undefined && !CA_EXPANDERS.has(options.expander)) {
+    throw new Error(`Unsupported Cluster Autoscaler expander "${options.expander}".`);
+  }
+  if (
+    options.maxNodesTotal !== undefined &&
+    (!Number.isInteger(options.maxNodesTotal) || options.maxNodesTotal < 1)
+  ) {
+    throw new Error("Cluster Autoscaler maxNodesTotal must be a positive integer.");
+  }
+  for (const [name, value] of Object.entries(options)) {
+    if (name.startsWith("scaleDown") && name !== "scaleDownEnabled" && value !== undefined) {
+      if (typeof value !== "string" || !/^(?:\d+(?:ns|us|µs|ms|s|m|h))+$/.test(value)) {
+        throw new Error(
+          `Cluster Autoscaler ${name} must be a Go duration such as "10m" or "30s".`
+        );
+      }
+    }
+  }
+  for (const [key, value] of Object.entries(options.extraArgs ?? {})) {
+    if (!/^[a-z][a-zA-Z0-9-]*$/.test(key)) {
+      throw new Error(
+        `Invalid Cluster Autoscaler extraArgs key "${key}"; use a flag name without leading dashes.`
+      );
+    }
+    if (CA_RESERVED_ARGS.has(key)) {
+      throw new Error(`Cluster Autoscaler extraArgs key "${key}" is Nimbus-owned or already typed.`);
+    }
+    if (
+      !["string", "boolean", "number"].includes(typeof value) ||
+      (typeof value === "number" && !Number.isFinite(value))
+    ) {
+      throw new Error(`Cluster Autoscaler extraArgs value for "${key}" must be a finite scalar.`);
     }
   }
 }
@@ -266,10 +335,7 @@ export function createEksAutoscaling(
             {},
             "Cluster Autoscaler"
           ),
-          extraArgs: {
-            "skip-nodes-with-local-storage": "false",
-            "balance-similar-node-groups": "true",
-          },
+          extraArgs: clusterAutoscalerArgs(options.clusterAutoscaler),
         },
       },
       {
@@ -590,6 +656,27 @@ function validateControllerReplicas(replicas: number, component: string): void {
   if (!Number.isInteger(replicas) || replicas < 1) {
     throw new Error(`${component} replicas must be a positive integer`);
   }
+}
+
+function clusterAutoscalerArgs(
+  options: NonNullable<IEksOptions["clusterAutoscaler"]> | undefined
+): Record<string, string> {
+  const args: Record<string, string> = {
+    "skip-nodes-with-local-storage": String(options?.skipNodesWithLocalStorage ?? false),
+    "balance-similar-node-groups": String(options?.balanceSimilarNodeGroups ?? true),
+  };
+  const typed: Array<[string, string | number | boolean | undefined]> = [
+    ["expander", options?.expander],
+    ["max-nodes-total", options?.maxNodesTotal],
+    ["scale-down-enabled", options?.scaleDownEnabled],
+    ["scale-down-unneeded-time", options?.scaleDownUnneededTime],
+    ["scale-down-delay-after-add", options?.scaleDownDelayAfterAdd],
+    ["scale-down-delay-after-delete", options?.scaleDownDelayAfterDelete],
+    ["scale-down-delay-after-failure", options?.scaleDownDelayAfterFailure],
+  ];
+  for (const [key, value] of typed) if (value !== undefined) args[key] = String(value);
+  for (const [key, value] of Object.entries(options?.extraArgs ?? {})) args[key] = String(value);
+  return args;
 }
 
 function clusterAutoscalerChartVersion(kubernetesVersion: string): string {

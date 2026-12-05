@@ -828,7 +828,16 @@ describe("createEksCluster options", () => {
   });
 
   it("limits Cluster Autoscaler discovery to selected managed pools", () => {
-    create({ autoscalerControllerNodePoolName: "steady" }, network, {
+    create({
+      autoscalerControllerNodePoolName: "steady",
+      clusterAutoscaler: {
+        expander: "least-waste",
+        maxNodesTotal: 80,
+        scaleDownEnabled: false,
+        scaleDownUnneededTime: "20m",
+        extraArgs: { "max-bulk-mutates": 42, "skip-nodes-with-system-pods": false },
+      },
+    }, network, {
       ...config,
       nodePools: [
         {
@@ -889,6 +898,19 @@ describe("createEksCluster options", () => {
       },
     ]);
     expect(resourcesOf("k8s.Chart").map(({ name }) => name)).toContain("prod-cluster-autoscaler");
+    const caArgs = (resourcesOf("k8s.Chart").find(({ name }) => name === "prod-cluster-autoscaler")?.args.values as {
+      extraArgs: Record<string, string>;
+    }).extraArgs;
+    expect(caArgs).toMatchObject({
+      "skip-nodes-with-local-storage": "false",
+      "balance-similar-node-groups": "true",
+      expander: "least-waste",
+      "max-nodes-total": "80",
+      "scale-down-enabled": "false",
+      "scale-down-unneeded-time": "20m",
+      "max-bulk-mutates": "42",
+      "skip-nodes-with-system-pods": "false",
+    });
     expect(
       resourcesOf("k8s.Chart").find(({ name }) => name === "prod-cluster-autoscaler")?.args.values
     ).toMatchObject({

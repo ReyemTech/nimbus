@@ -102,6 +102,29 @@ export interface IEksAwsAddons {
   readonly fsxCsiDriver?: IEksPodIdentityAddonOptions;
 }
 
+/** Typed Cluster Autoscaler chart controls. Nimbus retains ownership of AWS discovery and identity settings. */
+export interface IClusterAutoscalerOptions {
+  readonly version?: pulumi.Input<string>;
+  /** Existing cluster OIDC provider ARN; Nimbus creates one when omitted. */
+  readonly oidcProviderArn?: pulumi.Input<string>;
+  readonly podDisruptionBudget?: IPodDisruptionBudgetConfig;
+  readonly scheduling?: IPodSchedulingConfig;
+  /** Balance equivalent node groups. Defaults to true. */
+  readonly balanceSimilarNodeGroups?: boolean;
+  /** Allow scale-down when nodes have local storage. Defaults to false. */
+  readonly skipNodesWithLocalStorage?: boolean;
+  readonly expander?: "random" | "most-pods" | "least-waste" | "priority";
+  /** Maximum aggregate node count across discovered groups. */
+  readonly maxNodesTotal?: number;
+  readonly scaleDownEnabled?: boolean;
+  readonly scaleDownUnneededTime?: string;
+  readonly scaleDownDelayAfterAdd?: string;
+  readonly scaleDownDelayAfterDelete?: string;
+  readonly scaleDownDelayAfterFailure?: string;
+  /** Additional chart CLI flags, keyed without leading dashes. */
+  readonly extraArgs?: Readonly<Record<string, string | boolean | number>>;
+}
+
 /** AWS-specific EKS options beyond the base config. */
 export interface IEksOptions {
   /** Enable EKS Auto Mode (managed node provisioning). Default: false. */
@@ -142,13 +165,7 @@ export interface IEksOptions {
   /** Opt in to the EKS community Metrics Server add-on. */
   readonly metricsServer?: boolean | IEksMetricsServerOptions;
   /** Shared Cluster Autoscaler Helm chart options; enabled by CA-managed pools. */
-  readonly clusterAutoscaler?: {
-    readonly version?: pulumi.Input<string>;
-    /** Existing cluster OIDC provider ARN; Nimbus creates one when omitted. */
-    readonly oidcProviderArn?: pulumi.Input<string>;
-    readonly podDisruptionBudget?: IPodDisruptionBudgetConfig;
-    readonly scheduling?: IPodSchedulingConfig;
-  };
+  readonly clusterAutoscaler?: IClusterAutoscalerOptions;
   /** Shared Karpenter Helm chart and interruption handling options. */
   readonly karpenter?: {
     readonly version?: pulumi.Input<string>;

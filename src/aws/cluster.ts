@@ -121,6 +121,8 @@ export interface IClusterAutoscalerOptions {
   /** Cluster reevaluation interval, as a Go duration. */
   readonly scaleUpScanInterval?: string;
   readonly scaleDownEnabled?: boolean;
+  /** Allow scale-down of unready nodes. Omit to preserve the chart default. */
+  readonly scaleDownUnreadyEnabled?: boolean;
   /** CPU and memory utilization ratio below which a node can be removed. */
   readonly scaleDownUtilizationThreshold?: number;
   readonly scaleDownUnneededTime?: string;

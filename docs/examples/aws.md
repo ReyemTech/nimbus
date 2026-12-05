@@ -338,7 +338,18 @@ const cluster = createCluster(
     ],
     providerOptions: {
       aws: {
-        clusterAutoscaler: {},
+        clusterAutoscaler: {
+          expander: "least-waste",
+          maxNodesTotal: 40,
+          maxNodesPerScaleUp: 200,
+          scaleUpScanInterval: ".5s",
+          scaleDownUtilizationThreshold: 0.6,
+          scaleDownUnneededTime: "1.5h",
+          scaleDownUnreadyTime: "20m",
+          maxScaleDownParallelism: 5,
+          scaleDownNonEmptyCandidatesCount: 30,
+          extraArgs: { "max-total-unready-percentage": 50 },
+        },
         karpenter: { interruptionHandling: true },
         autoscalerControllerNodePoolName: "steady",
       },

@@ -176,7 +176,7 @@ function validateClusterAutoscalerOptions(
   ] as const;
   for (const name of durationOptions) {
     const value = options[name];
-    if (value !== undefined && !/^(?:\d+(?:ns|us|µs|ms|s|m|h))+$/.test(value)) {
+    if (value !== undefined && !isGoDuration(value)) {
       throw new Error(`Cluster Autoscaler ${name} must be a Go duration such as "10m" or "30s".`);
     }
   }
@@ -198,6 +198,12 @@ function validateClusterAutoscalerOptions(
       throw new Error(`Cluster Autoscaler extraArgs value for "${key}" must be a finite scalar.`);
     }
   }
+}
+
+function isGoDuration(value: string): boolean {
+  return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:ns|us|µs|μs|ms|s|m|h)(?:(?:\d+(?:\.\d*)?|\.\d+)(?:ns|us|µs|μs|ms|s|m|h))*$/.test(
+    value
+  );
 }
 
 /** Provision cluster-scoped autoscaler controllers and per-pool resources. */

@@ -828,53 +828,57 @@ describe("createEksCluster options", () => {
   });
 
   it("limits Cluster Autoscaler discovery to selected managed pools", () => {
-    create({
-      autoscalerControllerNodePoolName: "steady",
-      clusterAutoscaler: {
-        expander: "least-waste",
-        maxNodesTotal: 80,
-        scaleDownEnabled: false,
-        scaleDownUnneededTime: "20m",
-        scaleUpScanInterval: "20s",
-        maxNodesPerScaleUp: 400,
-        scaleDownUtilizationThreshold: 0.55,
-        scaleDownUnreadyTime: "25m",
-        maxScaleDownParallelism: 7,
-        scaleDownNonEmptyCandidatesCount: 45,
-        extraArgs: { "max-total-unready-percentage": 50, "skip-nodes-with-system-pods": false },
+    create(
+      {
+        autoscalerControllerNodePoolName: "steady",
+        clusterAutoscaler: {
+          expander: "least-waste",
+          maxNodesTotal: 80,
+          scaleDownEnabled: false,
+          scaleDownUnneededTime: "20m",
+          scaleUpScanInterval: "20s",
+          maxNodesPerScaleUp: 400,
+          scaleDownUtilizationThreshold: 0.55,
+          scaleDownUnreadyTime: "25m",
+          maxScaleDownParallelism: 7,
+          scaleDownNonEmptyCandidatesCount: 45,
+          extraArgs: { "max-total-unready-percentage": 50, "skip-nodes-with-system-pods": false },
+        },
       },
-    }, network, {
-      ...config,
-      nodePools: [
-        {
-          name: "steady",
-          instanceType: "m7i.large",
-          minNodes: 1,
-          maxNodes: 4,
-          scaling: { mode: "cluster-autoscaler" },
-        },
-        {
-          name: "platform",
-          instanceType: "m7i.large",
-          minNodes: 1,
-          maxNodes: 2,
-          scaling: { mode: "cluster-autoscaler" },
-        },
-        {
-          name: "fixed",
-          instanceType: "m7i.large",
-          minNodes: 1,
-          maxNodes: 1,
-          scaling: { mode: "fixed" },
-        },
-        {
-          name: "legacy",
-          instanceType: "m7i.large",
-          minNodes: 1,
-          maxNodes: 3,
-        },
-      ],
-    });
+      network,
+      {
+        ...config,
+        nodePools: [
+          {
+            name: "steady",
+            instanceType: "m7i.large",
+            minNodes: 1,
+            maxNodes: 4,
+            scaling: { mode: "cluster-autoscaler" },
+          },
+          {
+            name: "platform",
+            instanceType: "m7i.large",
+            minNodes: 1,
+            maxNodes: 2,
+            scaling: { mode: "cluster-autoscaler" },
+          },
+          {
+            name: "fixed",
+            instanceType: "m7i.large",
+            minNodes: 1,
+            maxNodes: 1,
+            scaling: { mode: "fixed" },
+          },
+          {
+            name: "legacy",
+            instanceType: "m7i.large",
+            minNodes: 1,
+            maxNodes: 3,
+          },
+        ],
+      }
+    );
     expect(
       resourcesOf("autoscaling.Tag").filter(({ args }) =>
         (args.tag as { key?: string }).key?.startsWith("nimbus.dev/cluster-autoscaler/")
@@ -904,9 +908,12 @@ describe("createEksCluster options", () => {
       },
     ]);
     expect(resourcesOf("k8s.Chart").map(({ name }) => name)).toContain("prod-cluster-autoscaler");
-    const caArgs = (resourcesOf("k8s.Chart").find(({ name }) => name === "prod-cluster-autoscaler")?.args.values as {
-      extraArgs: Record<string, string>;
-    }).extraArgs;
+    const caArgs = (
+      resourcesOf("k8s.Chart").find(({ name }) => name === "prod-cluster-autoscaler")?.args
+        .values as {
+        extraArgs: Record<string, string>;
+      }
+    ).extraArgs;
     expect(caArgs).toMatchObject({
       "skip-nodes-with-local-storage": "false",
       "balance-similar-node-groups": "true",

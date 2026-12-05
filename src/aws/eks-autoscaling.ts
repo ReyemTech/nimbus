@@ -166,17 +166,18 @@ function validateClusterAutoscalerOptions(
   ) {
     throw new Error("Cluster Autoscaler scaleDownUtilizationThreshold must be between 0 and 1.");
   }
-  for (const [name, value] of Object.entries(options)) {
-    if (
-      ((name.startsWith("scaleDown") && name !== "scaleDownEnabled") ||
-        name === "scaleUpScanInterval") &&
-      value !== undefined
-    ) {
-      if (typeof value !== "string" || !/^(?:\d+(?:ns|us|µs|ms|s|m|h))+$/.test(value)) {
-        throw new Error(
-          `Cluster Autoscaler ${name} must be a Go duration such as "10m" or "30s".`
-        );
-      }
+  const durationOptions = [
+    "scaleUpScanInterval",
+    "scaleDownUnneededTime",
+    "scaleDownUnreadyTime",
+    "scaleDownDelayAfterAdd",
+    "scaleDownDelayAfterDelete",
+    "scaleDownDelayAfterFailure",
+  ] as const;
+  for (const name of durationOptions) {
+    const value = options[name];
+    if (value !== undefined && !/^(?:\d+(?:ns|us|µs|ms|s|m|h))+$/.test(value)) {
+      throw new Error(`Cluster Autoscaler ${name} must be a Go duration such as "10m" or "30s".`);
     }
   }
   for (const [key, value] of Object.entries(options.extraArgs ?? {})) {
@@ -186,7 +187,9 @@ function validateClusterAutoscalerOptions(
       );
     }
     if (CA_RESERVED_ARGS.has(key)) {
-      throw new Error(`Cluster Autoscaler extraArgs key "${key}" is Nimbus-owned or already typed.`);
+      throw new Error(
+        `Cluster Autoscaler extraArgs key "${key}" is Nimbus-owned or already typed.`
+      );
     }
     if (
       !["string", "boolean", "number"].includes(typeof value) ||

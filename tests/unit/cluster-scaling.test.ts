@@ -26,8 +26,14 @@ describe("EKS node pool scaling validation", () => {
         clusterAutoscaler: {
           expander: "least-waste",
           maxNodesTotal: 50,
+          maxNodesPerScaleUp: 200,
+          scaleUpScanInterval: "30s",
+          scaleDownUtilizationThreshold: 0.6,
           scaleDownUnneededTime: "1h30m",
-          extraArgs: { "max-bulk-mutate-requests": 10, "skip-nodes-with-system-pods": false },
+          scaleDownUnreadyTime: "20m",
+          maxScaleDownParallelism: 5,
+          scaleDownNonEmptyCandidatesCount: 30,
+          extraArgs: { "max-total-unready-percentage": 50, "skip-nodes-with-system-pods": false },
         },
       })
     ).not.toThrow();
@@ -43,6 +49,24 @@ describe("EKS node pool scaling validation", () => {
         clusterAutoscaler: { maxNodesTotal: 0 },
       })
     ).toThrow(/positive integer/);
+    expect(() =>
+      validateEksNodePoolScaling(caConfig, {
+        ...caOptions,
+        clusterAutoscaler: { scaleDownUtilizationThreshold: 1.1 },
+      })
+    ).toThrow(/between 0 and 1/);
+    expect(() =>
+      validateEksNodePoolScaling(caConfig, {
+        ...caOptions,
+        clusterAutoscaler: { maxScaleDownParallelism: 0 },
+      })
+    ).toThrow(/positive integer/);
+    expect(() =>
+      validateEksNodePoolScaling(caConfig, {
+        ...caOptions,
+        clusterAutoscaler: { scaleUpScanInterval: "frequently" },
+      })
+    ).toThrow(/Go duration/);
     expect(() =>
       validateEksNodePoolScaling(caConfig, {
         ...caOptions,

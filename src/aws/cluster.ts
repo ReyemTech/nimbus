@@ -116,11 +116,22 @@ export interface IClusterAutoscalerOptions {
   readonly expander?: "random" | "most-pods" | "least-waste" | "priority";
   /** Maximum aggregate node count across discovered groups. */
   readonly maxNodesTotal?: number;
+  /** Maximum nodes added in one scale-up operation. */
+  readonly maxNodesPerScaleUp?: number;
+  /** Cluster reevaluation interval, as a Go duration. */
+  readonly scaleUpScanInterval?: string;
   readonly scaleDownEnabled?: boolean;
+  /** CPU and memory utilization ratio below which a node can be removed. */
+  readonly scaleDownUtilizationThreshold?: number;
   readonly scaleDownUnneededTime?: string;
+  readonly scaleDownUnreadyTime?: string;
   readonly scaleDownDelayAfterAdd?: string;
   readonly scaleDownDelayAfterDelete?: string;
   readonly scaleDownDelayAfterFailure?: string;
+  /** Maximum concurrent node deletions during scale-down. */
+  readonly maxScaleDownParallelism?: number;
+  /** Maximum non-empty nodes evaluated as deletion candidates per iteration. */
+  readonly scaleDownNonEmptyCandidatesCount?: number;
   /** Additional chart CLI flags, keyed without leading dashes. */
   readonly extraArgs?: Readonly<Record<string, string | boolean | number>>;
 }

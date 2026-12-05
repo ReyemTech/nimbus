@@ -103,16 +103,28 @@ const CA_RESERVED_ARGS = new Set([
   "expander",
   "max-nodes-total",
   "maxNodesTotal",
+  "max-nodes-per-scaleup",
+  "maxNodesPerScaleUp",
+  "scan-interval",
+  "scaleUpScanInterval",
   "scale-down-enabled",
   "scaleDownEnabled",
+  "scale-down-utilization-threshold",
+  "scaleDownUtilizationThreshold",
   "scale-down-unneeded-time",
   "scaleDownUnneededTime",
+  "scale-down-unready-time",
+  "scaleDownUnreadyTime",
   "scale-down-delay-after-add",
   "scaleDownDelayAfterAdd",
   "scale-down-delay-after-delete",
   "scaleDownDelayAfterDelete",
   "scale-down-delay-after-failure",
   "scaleDownDelayAfterFailure",
+  "max-scale-down-parallelism",
+  "maxScaleDownParallelism",
+  "scale-down-non-empty-candidates-count",
+  "scaleDownNonEmptyCandidatesCount",
 ]);
 
 function validateClusterAutoscalerOptions(
@@ -128,8 +140,38 @@ function validateClusterAutoscalerOptions(
   ) {
     throw new Error("Cluster Autoscaler maxNodesTotal must be a positive integer.");
   }
+  if (
+    options.maxNodesPerScaleUp !== undefined &&
+    (!Number.isInteger(options.maxNodesPerScaleUp) || options.maxNodesPerScaleUp < 1)
+  ) {
+    throw new Error("Cluster Autoscaler maxNodesPerScaleUp must be a positive integer.");
+  }
+  if (
+    options.maxScaleDownParallelism !== undefined &&
+    (!Number.isInteger(options.maxScaleDownParallelism) || options.maxScaleDownParallelism < 1)
+  ) {
+    throw new Error("Cluster Autoscaler maxScaleDownParallelism must be a positive integer.");
+  }
+  if (
+    options.scaleDownNonEmptyCandidatesCount !== undefined &&
+    !Number.isInteger(options.scaleDownNonEmptyCandidatesCount)
+  ) {
+    throw new Error("Cluster Autoscaler scaleDownNonEmptyCandidatesCount must be an integer.");
+  }
+  if (
+    options.scaleDownUtilizationThreshold !== undefined &&
+    (!Number.isFinite(options.scaleDownUtilizationThreshold) ||
+      options.scaleDownUtilizationThreshold < 0 ||
+      options.scaleDownUtilizationThreshold > 1)
+  ) {
+    throw new Error("Cluster Autoscaler scaleDownUtilizationThreshold must be between 0 and 1.");
+  }
   for (const [name, value] of Object.entries(options)) {
-    if (name.startsWith("scaleDown") && name !== "scaleDownEnabled" && value !== undefined) {
+    if (
+      ((name.startsWith("scaleDown") && name !== "scaleDownEnabled") ||
+        name === "scaleUpScanInterval") &&
+      value !== undefined
+    ) {
       if (typeof value !== "string" || !/^(?:\d+(?:ns|us|µs|ms|s|m|h))+$/.test(value)) {
         throw new Error(
           `Cluster Autoscaler ${name} must be a Go duration such as "10m" or "30s".`
@@ -668,11 +710,17 @@ function clusterAutoscalerArgs(
   const typed: Array<[string, string | number | boolean | undefined]> = [
     ["expander", options?.expander],
     ["max-nodes-total", options?.maxNodesTotal],
+    ["max-nodes-per-scaleup", options?.maxNodesPerScaleUp],
+    ["scan-interval", options?.scaleUpScanInterval],
     ["scale-down-enabled", options?.scaleDownEnabled],
+    ["scale-down-utilization-threshold", options?.scaleDownUtilizationThreshold],
     ["scale-down-unneeded-time", options?.scaleDownUnneededTime],
+    ["scale-down-unready-time", options?.scaleDownUnreadyTime],
     ["scale-down-delay-after-add", options?.scaleDownDelayAfterAdd],
     ["scale-down-delay-after-delete", options?.scaleDownDelayAfterDelete],
     ["scale-down-delay-after-failure", options?.scaleDownDelayAfterFailure],
+    ["max-scale-down-parallelism", options?.maxScaleDownParallelism],
+    ["scale-down-non-empty-candidates-count", options?.scaleDownNonEmptyCandidatesCount],
   ];
   for (const [key, value] of typed) if (value !== undefined) args[key] = String(value);
   for (const [key, value] of Object.entries(options?.extraArgs ?? {})) args[key] = String(value);

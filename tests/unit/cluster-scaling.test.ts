@@ -29,6 +29,7 @@ describe("EKS node pool scaling validation", () => {
           maxNodesPerScaleUp: 200,
           scaleUpScanInterval: ".5s",
           scaleDownUtilizationThreshold: 0.6,
+          scaleDownUnreadyEnabled: true,
           scaleDownUnneededTime: "1.5h",
           scaleDownUnreadyTime: "0.5s",
           maxScaleDownParallelism: 5,
@@ -91,6 +92,12 @@ describe("EKS node pool scaling validation", () => {
         clusterAutoscaler: { extraArgs: { "aws-region": "us-east-1" } },
       })
     ).toThrow(/Nimbus-owned/);
+    expect(() =>
+      validateEksNodePoolScaling(caConfig, {
+        ...caOptions,
+        clusterAutoscaler: { extraArgs: { "scale-down-unready-enabled": false } },
+      })
+    ).toThrow(/Nimbus-owned or already typed/);
     expect(() =>
       validateEksNodePoolScaling(caConfig, {
         ...caOptions,

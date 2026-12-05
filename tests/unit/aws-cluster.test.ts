@@ -839,6 +839,7 @@ describe("createEksCluster options", () => {
           scaleUpScanInterval: "20s",
           maxNodesPerScaleUp: 400,
           scaleDownUtilizationThreshold: 0.55,
+          scaleDownUnreadyEnabled: true,
           scaleDownUnreadyTime: "25m",
           maxScaleDownParallelism: 7,
           scaleDownNonEmptyCandidatesCount: 45,
@@ -924,6 +925,7 @@ describe("createEksCluster options", () => {
       "scan-interval": "20s",
       "max-nodes-per-scaleup": "400",
       "scale-down-utilization-threshold": "0.55",
+      "scale-down-unready-enabled": "true",
       "scale-down-unready-time": "25m",
       "max-scale-down-parallelism": "7",
       "scale-down-non-empty-candidates-count": "45",
@@ -1205,6 +1207,9 @@ describe("createEksCluster options", () => {
       podDisruptionBudget: { enabled: true, maxUnavailable: 1 },
       topologySpreadConstraints: expect.any(Array),
     });
+    expect((ca?.args.values as { extraArgs: Record<string, string> }).extraArgs).not.toHaveProperty(
+      "scale-down-unready-enabled"
+    );
     expect(karpenter?.args.values).toMatchObject({
       replicas: 2,
       podDisruptionBudget: { maxUnavailable: 1 },

@@ -1,3 +1,10 @@
+# [3.24.0](https://github.com/ReyemTech/nimbus/compare/v3.23.0...v3.24.0) (2026-12-05)
+
+
+### Features
+
+* **aws:** expose unready-node scale-down control ([6d3d953](https://github.com/ReyemTech/nimbus/commit/6d3d953217b37adb576bc6b08fe71619e66e7f12))
+
 # [3.23.0](https://github.com/ReyemTech/nimbus/compare/v3.22.0...v3.23.0) (2026-12-04)
 
 

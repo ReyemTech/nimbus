@@ -138,6 +138,16 @@ export interface IClusterAutoscalerOptions {
   readonly extraArgs?: Readonly<Record<string, string | boolean | number>>;
 }
 
+/** gp3 root volume settings for the EC2NodeClass shared by all Karpenter pools. */
+export interface IKarpenterRootVolumeOptions {
+  /** Root volume size in GiB, from 1 through 16384. */
+  readonly sizeGiB: number;
+  /** Encrypt the root volume. Defaults to true. */
+  readonly encrypted?: boolean;
+  /** Delete the root volume when the node terminates. Defaults to true. */
+  readonly deleteOnTermination?: boolean;
+}
+
 /** AWS-specific EKS options beyond the base config. */
 export interface IEksOptions {
   /** Enable EKS Auto Mode (managed node provisioning). Default: false. */
@@ -179,11 +189,13 @@ export interface IEksOptions {
   readonly metricsServer?: boolean | IEksMetricsServerOptions;
   /** Shared Cluster Autoscaler Helm chart options; enabled by CA-managed pools. */
   readonly clusterAutoscaler?: IClusterAutoscalerOptions;
-  /** Shared Karpenter Helm chart and interruption handling options. */
+  /** Shared Karpenter Helm chart, interruption handling, and node settings. */
   readonly karpenter?: {
     readonly version?: pulumi.Input<string>;
     readonly namespace?: string;
     readonly interruptionHandling?: boolean;
+    /** Root volume for every Karpenter pool. Omit to preserve Karpenter's AMI defaults. */
+    readonly rootVolume?: IKarpenterRootVolumeOptions;
     readonly podDisruptionBudget?: IPodDisruptionBudgetConfig;
     readonly scheduling?: IPodSchedulingConfig;
   };

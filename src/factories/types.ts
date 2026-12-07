@@ -13,6 +13,7 @@ import type {
   IEksAwsAddons,
   IEksCommunityAddons,
   IEksMetricsServerOptions,
+  IKarpenterRootVolumeOptions,
 } from "../aws/cluster";
 import type { CloudArg, CloudProvider, CloudTarget } from "../types";
 
@@ -59,11 +60,13 @@ export interface IAwsProviderOptions {
   readonly metricsServer?: boolean | IEksMetricsServerOptions;
   /** Install/configure the shared Cluster Autoscaler for selected EKS pools. */
   readonly clusterAutoscaler?: IClusterAutoscalerOptions;
-  /** Install/configure the shared Karpenter controller and Spot handling. */
+  /** Configure the shared Karpenter controller, Spot handling, and node settings. */
   readonly karpenter?: {
     readonly version?: pulumi.Input<string>;
     readonly namespace?: string;
     readonly interruptionHandling?: boolean;
+    /** Root volume for every Karpenter pool. Omit to preserve Karpenter's AMI defaults. */
+    readonly rootVolume?: IKarpenterRootVolumeOptions;
   };
   /** Stable on-demand pool that hosts EKS autoscaler controller pods. */
   readonly autoscalerControllerNodePoolName?: string;

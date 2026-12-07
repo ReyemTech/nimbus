@@ -298,6 +298,23 @@ describe("EKS node pool scaling validation", () => {
     }
   });
 
+  it.each([1, 16384])("accepts the Karpenter root volume size boundary of %i GiB", (sizeGiB) => {
+    const config = {
+      ...base,
+      nodePools: [
+        legacyPool,
+        { name: "burst", scaling: { mode: "karpenter", instanceTypes: ["m7i.large"] } },
+      ],
+    } satisfies IClusterConfig;
+
+    expect(() =>
+      validateEksNodePoolScaling(config, {
+        autoscalerControllerNodePoolName: "steady",
+        karpenter: { rootVolume: { sizeGiB } },
+      })
+    ).not.toThrow();
+  });
+
   it("requires a stable on-demand pool for controller placement", () => {
     const config = {
       ...base,

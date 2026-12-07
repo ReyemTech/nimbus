@@ -380,7 +380,10 @@ const cluster = createCluster(
           scaleDownNonEmptyCandidatesCount: 30,
           extraArgs: { "max-total-unready-percentage": 50 },
         },
-        karpenter: { interruptionHandling: true },
+        karpenter: {
+          interruptionHandling: true,
+          rootVolume: { sizeGiB: 80 },
+        },
         autoscalerControllerNodePoolName: "steady",
       },
     },
@@ -388,6 +391,11 @@ const cluster = createCluster(
   network
 );
 ```
+
+The shared Karpenter `EC2NodeClass` gives every Karpenter pool an 80 GiB gp3
+root volume. Encryption and deletion on termination default to enabled.
+Omit `rootVolume` to keep Karpenter's AL2023 storage defaults. Changing this
+setting can mark existing Karpenter nodes as drifted and lead to replacement.
 
 An application that should use only burst capacity must select the burst label
 and tolerate its taint. The steady group remains independently scalable by

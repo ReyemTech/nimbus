@@ -3,13 +3,14 @@ import * as k8s from "@pulumi/kubernetes";
 import * as pulumi from "@pulumi/pulumi";
 import type { IClusterConfig, IKarpenterNodePool, IManagedNodePool } from "../cluster";
 import type { INetwork } from "../network";
-import type { IEksOptions } from "./cluster";
+import type { IEksOptions, IKarpenterRootVolumeOptions } from "./cluster";
 import { resolvePodDisruptionBudget } from "../availability";
 import type { IPodDisruptionBudgetConfig } from "../availability";
 import { chartPodPlacement } from "../platform/components/scheduling";
 
 const STABLE_LABEL = "nimbus.dev/node-pool";
 const KARPENTER_VERSION = "1.15.3";
+const KARPENTER_GP3_MAX_SIZE_GIB = 16384;
 const NODE_TAINT_EFFECTS = new Set(["NoSchedule", "PreferNoSchedule", "NoExecute"]);
 
 export function isKarpenterPool(
@@ -82,6 +83,7 @@ export function validateEksNodePoolScaling(config: IClusterConfig, options: IEks
   }
   const caPools = config.nodePools.filter((pool) => pool.scaling?.mode === "cluster-autoscaler");
   const hasKarpenter = config.nodePools.some(isKarpenterPool);
+  validateKarpenterRootVolume(options.karpenter?.rootVolume, hasKarpenter);
   const hasController = caPools.length > 0 || hasKarpenter;
   if (options.autoMode && hasController) {
     throw new Error("Cluster Autoscaler and Karpenter cannot be combined with EKS Auto Mode.");
@@ -105,6 +107,31 @@ export function validateEksNodePoolScaling(config: IClusterConfig, options: IEks
       throw new Error(
         "autoscalerControllerNodePoolName must name an on-demand managed node pool with at least one guaranteed node."
       );
+    }
+  }
+}
+
+function validateKarpenterRootVolume(
+  rootVolume: IKarpenterRootVolumeOptions | undefined,
+  hasKarpenter: boolean
+): void {
+  if (rootVolume === undefined) return;
+  if (!hasKarpenter) {
+    throw new Error("karpenter.rootVolume requires at least one Karpenter node pool.");
+  }
+  if (typeof rootVolume !== "object" || rootVolume === null || Array.isArray(rootVolume)) {
+    throw new Error("karpenter.rootVolume must be an object.");
+  }
+
+  const { sizeGiB } = rootVolume;
+  if (!Number.isInteger(sizeGiB) || sizeGiB < 1 || sizeGiB > KARPENTER_GP3_MAX_SIZE_GIB) {
+    throw new Error(
+      `karpenter.rootVolume.sizeGiB must be an integer between 1 and ${KARPENTER_GP3_MAX_SIZE_GIB}.`
+    );
+  }
+  for (const flag of ["encrypted", "deleteOnTermination"] as const) {
+    if (rootVolume[flag] !== undefined && typeof rootVolume[flag] !== "boolean") {
+      throw new Error(`karpenter.rootVolume.${flag} must be a boolean.`);
     }
   }
 }
@@ -510,6 +537,7 @@ export function createEksAutoscaling(
     resources.push(chart as unknown as pulumi.Resource);
   }
   if (karpenterPools.length) {
+    const rootVolume = options.karpenter?.rootVolume;
     const namespace = options.karpenter?.namespace ?? "karpenter";
     const usesSpot = karpenterPools.some((pool) => pool.scaling.capacityTypes?.includes("spot"));
     const interruptionEnabled = usesSpot && options.karpenter?.interruptionHandling !== false;
@@ -701,6 +729,20 @@ export function createEksAutoscaling(
         spec: {
           role: nodeRole.name,
           amiSelectorTerms: [{ alias: "al2023@latest" }],
+          ...(rootVolume && {
+            blockDeviceMappings: [
+              {
+                deviceName: "/dev/xvda",
+                rootVolume: true,
+                ebs: {
+                  volumeSize: `${rootVolume.sizeGiB}Gi`,
+                  volumeType: "gp3",
+                  encrypted: rootVolume.encrypted ?? true,
+                  deleteOnTermination: rootVolume.deleteOnTermination ?? true,
+                },
+              },
+            ],
+          }),
           subnetSelectorTerms: pulumi
             .all([
               network.privateSubnetIds,

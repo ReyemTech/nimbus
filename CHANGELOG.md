@@ -1,3 +1,10 @@
+# [3.26.0](https://github.com/ReyemTech/nimbus/compare/v3.25.0...v3.26.0) (2026-12-07)
+
+
+### Features
+
+* **aws:** configure Karpenter root volumes ([9aacafd](https://github.com/ReyemTech/nimbus/commit/9aacafd4faa17e33de36be11f55692d5343a8ecb))
+
 # [3.25.0](https://github.com/ReyemTech/nimbus/compare/v3.24.1...v3.25.0) (2026-12-07)
 
 

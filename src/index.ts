@@ -85,6 +85,7 @@ export type {
   IRackspaceClusterExtensions,
   ProviderClusterExtensions,
 } from "./cluster";
+export type { IKarpenterRootVolumeOptions } from "./aws/cluster";
 
 // Network
 export type { NatStrategy, ISubnetConfig, INetworkConfig, INetwork } from "./network";

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as PulumiModule from "@pulumi/pulumi";
 import type { IClusterConfig } from "../../src/cluster";
 import type { INetwork } from "../../src/network";
+import type { IKarpenterRootVolumeOptions } from "../../src";
 import type { IEksOptions } from "../../src/aws/cluster";
 
 const mockPulumi = vi.hoisted(() => {
@@ -244,6 +245,7 @@ vi.mock("@pulumi/aws", () => {
 });
 
 import { createEksCluster } from "../../src/aws/cluster";
+import { createCluster } from "../../src/factories/cluster";
 
 const baseNodePool = {
   name: "workers",
@@ -256,6 +258,15 @@ const config = {
   cloud: "aws",
   version: "1.32",
   nodePools: [baseNodePool],
+} satisfies IClusterConfig;
+
+const karpenterConfig = {
+  ...config,
+  nodePools: [
+    baseNodePool,
+    { name: "burst", scaling: { mode: "karpenter", instanceTypes: ["m7i.large"] } },
+    { name: "batch", scaling: { mode: "karpenter", instanceTypes: ["m7i.xlarge"] } },
+  ],
 } satisfies IClusterConfig;
 
 const network = {
@@ -300,6 +311,112 @@ describe("createEksCluster options", () => {
 
     expect(cluster.awsVpcId).toBe(network.vpcId);
     expect(cluster.awsRegion).toBe("ca-central-1");
+  });
+
+  it("applies one shared Karpenter root mapping through the cluster factory", () => {
+    const rootVolume: IKarpenterRootVolumeOptions = { sizeGiB: 80 };
+
+    createCluster(
+      "prod",
+      {
+        ...karpenterConfig,
+        providerOptions: {
+          aws: { autoscalerControllerNodePoolName: "workers", karpenter: { rootVolume } },
+        },
+      },
+      network
+    );
+
+    const customResources = resourcesOf("k8s.CustomResource");
+    const nodeClasses = customResources.filter(({ args }) => args.kind === "EC2NodeClass");
+    expect(nodeClasses).toHaveLength(1);
+    expect(
+      (nodeClasses[0]?.args.spec as { blockDeviceMappings: unknown }).blockDeviceMappings
+    ).toEqual([
+      {
+        deviceName: "/dev/xvda",
+        rootVolume: true,
+        ebs: {
+          volumeSize: "80Gi",
+          volumeType: "gp3",
+          encrypted: true,
+          deleteOnTermination: true,
+        },
+      },
+    ]);
+    const pools = customResources.filter(({ args }) => args.kind === "NodePool");
+    expect(pools).toHaveLength(2);
+    for (const { args } of pools) {
+      expect(args.spec).toMatchObject({
+        template: {
+          spec: {
+            nodeClassRef: {
+              group: "karpenter.k8s.aws",
+              kind: "EC2NodeClass",
+              name: "nimbus-default",
+            },
+          },
+        },
+      });
+    }
+  });
+
+  it("honors false Karpenter root volume flags", () => {
+    create(
+      {
+        autoscalerControllerNodePoolName: "workers",
+        karpenter: {
+          rootVolume: { sizeGiB: 80, encrypted: false, deleteOnTermination: false },
+        },
+      },
+      network,
+      karpenterConfig
+    );
+
+    const nodeClass = resourcesOf("k8s.CustomResource").find(
+      ({ args }) => args.kind === "EC2NodeClass"
+    );
+    expect(nodeClass?.args.spec).toHaveProperty("blockDeviceMappings.0.ebs.encrypted", false);
+    expect(nodeClass?.args.spec).toHaveProperty(
+      "blockDeviceMappings.0.ebs.deleteOnTermination",
+      false
+    );
+  });
+
+  it.each([
+    { rootVolume: null, error: /rootVolume must be an object/ },
+    { rootVolume: {}, error: /sizeGiB/ },
+    { rootVolume: { sizeGiB: 0 }, error: /sizeGiB/ },
+    { rootVolume: { sizeGiB: -1 }, error: /sizeGiB/ },
+    { rootVolume: { sizeGiB: 16385 }, error: /sizeGiB/ },
+    { rootVolume: { sizeGiB: 20.5 }, error: /sizeGiB/ },
+    { rootVolume: { sizeGiB: Infinity }, error: /sizeGiB/ },
+    { rootVolume: { sizeGiB: NaN }, error: /sizeGiB/ },
+    { rootVolume: { sizeGiB: "80" }, error: /sizeGiB/ },
+    { rootVolume: { sizeGiB: 80, encrypted: "false" }, error: /encrypted/ },
+    { rootVolume: { sizeGiB: 80, deleteOnTermination: null }, error: /deleteOnTermination/ },
+  ])(
+    "rejects invalid Karpenter root volume $rootVolume before registering resources",
+    ({ rootVolume, error }) => {
+      expect(() =>
+        create(
+          {
+            autoscalerControllerNodePoolName: "workers",
+            karpenter: { rootVolume: rootVolume as unknown as IKarpenterRootVolumeOptions },
+          },
+          network,
+          karpenterConfig
+        )
+      ).toThrow(error);
+      expect(constructed.resources).toHaveLength(0);
+    }
+  );
+
+  it("rejects Karpenter root volume configuration without a Karpenter pool", () => {
+    expect(() => create({ karpenter: { rootVolume: { sizeGiB: 80 } } })).toThrow(
+      /requires at least one Karpenter node pool/
+    );
+    expect(constructed.resources).toHaveLength(0);
   });
 
   it("applies the protected cluster tag to EKS resources and the EKS cluster security group", () => {
@@ -1178,6 +1295,7 @@ describe("createEksCluster options", () => {
       (nodeClass?.args.spec as { subnetSelectorTerms: { value: Array<{ id: string }> } })
         .subnetSelectorTerms.value
     ).toEqual([{ id: "subnet-private-a" }, { id: "subnet-private-b" }]);
+    expect(nodeClass?.args.spec).not.toHaveProperty("blockDeviceMappings");
     const unrestrictedPool = resourcesOf("k8s.CustomResource").find(({ name }) =>
       name.includes("pool-unrestricted")
     );

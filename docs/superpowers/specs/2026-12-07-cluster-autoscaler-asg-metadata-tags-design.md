@@ -10,7 +10,7 @@ Allow Cluster Autoscaler to model zero-sized Nimbus-managed EKS pools using the 
 - Use the canonical `k8s.io/cluster-autoscaler/node-template/label/<key>` and `.../taint/<key>` ASG tag keys, with label values and `<taint value>:<effect>` values.
 - Set `propagateAtLaunch: false` for metadata tags and preserve existing discovery and ownership tags.
 - Keep fixed-capacity and Karpenter pools out of this metadata-tag path.
-- Validate tag-key lengths before registering resources so invalid AWS tags fail clearly.
+- Validate tag-key lengths and the known Nimbus tag count before registering resources.
 - Reject CA-managed pools that declare duplicate taint keys because one ASG tag can represent only one value/effect for each taint key.
 
 ## Non-goals
@@ -31,6 +31,10 @@ For each pool with `scaling.mode === "cluster-autoscaler"`, derive labels throug
 
 AWS Auto Scaling tag keys are limited to 128 characters and values to 256. Generated label/taint values fit Kubernetes value limits, but a long Kubernetes key can exceed the AWS key limit after adding Nimbus's prefix; reject such metadata before registering AWS resources with an error naming the offending pool/key.
 
+Each Auto Scaling group can hold 50 tags. Reject a pool before resource registration when its node-template tags, Nimbus cluster ownership tag, and Cluster Autoscaler discovery tag already exceed that limit. EKS and other ASG tags consume the remaining quota.
+
+The mixed example uses Arm instances in both managed pools with `nodeGroupAmiType: "AL2023_ARM_64_STANDARD"`. Nimbus applies that AMI option to every managed pool in the cluster. Karpenter instance choices continue to come from its pool configuration.
+
 ## Constraints
 
 - Preserve current Cluster Autoscaler discovery and Nimbus ownership tags.
@@ -40,10 +44,11 @@ AWS Auto Scaling tag keys are limited to 128 characters and values to 256. Gener
 
 ## Verification
 
-Use Pulumi mocks to inspect the generated resource graph for a min-zero CA-managed pool with `reyem.tech/node-pool=arm64-medium`, `nimbus.dev/node-pool=arm64-medium`, and `dedicated=burst:NoSchedule`. Assert all expected tag keys/values, `propagateAtLaunch: false`, the backing ASG name output, and dependency on the EKS NodeGroup. Also verify unrelated pool kinds are not tagged and invalid generated tag keys fail before any resource registration.
+Use Pulumi mocks to inspect the generated resource graph for a min-zero CA-managed pool with `reyem.tech/node-pool=arm64-medium`, `nimbus.dev/node-pool=arm64-medium`, and `dedicated=burst:NoSchedule`. Assert all expected tag keys/values, `propagateAtLaunch: false`, the backing ASG name output, and dependency on the EKS NodeGroup. Also verify unrelated pool kinds are not tagged and invalid generated tag keys and a known count of 51 tags fail before any resource registration.
 
 ## References
 
 - AWS Cluster Autoscaler scale-from-zero guidance: <https://docs.aws.amazon.com/eks/latest/best-practices/cas.html#scaling-from-0>
 - EKS managed node group tag behavior: <https://docs.aws.amazon.com/eks/latest/userguide/create-managed-node-group.html>
 - AWS Auto Scaling tag limits: <https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-tagging.html>
+- Amazon EKS-optimized Arm AMIs. <https://docs.aws.amazon.com/eks/latest/userguide/eks-optimized-ami.html>

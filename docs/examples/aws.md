@@ -338,7 +338,7 @@ const cluster = createCluster(
     nodePools: [
       {
         name: "steady",
-        instanceType: "m7i.large",
+        instanceType: "m7g.large",
         minNodes: 3,
         maxNodes: 10,
         scaling: { mode: "cluster-autoscaler" },
@@ -377,6 +377,7 @@ const cluster = createCluster(
     ],
     providerOptions: {
       aws: {
+        nodeGroupAmiType: "AL2023_ARM_64_STANDARD",
         clusterAutoscaler: {
           expander: "least-waste",
           maxNodesTotal: 40,
@@ -441,10 +442,11 @@ instance-profile permissions, `iam:PassRole` only for its own worker role, and
 SQS receive/delete permissions only for its interruption queue. Keep the
 Karpenter node role separate from the controller role.
 
-The `arm64-medium` pool can start at zero nodes. For workloads that run on
-Arm64, select `reyem.tech/node-pool: arm64-medium` and tolerate
-`dedicated=burst:NoSchedule`. Cluster Autoscaler can evaluate those scheduling
-constraints before the first node exists. Nimbus adds the workload label, the
+Both managed pools use Arm instance types with the cluster-wide
+`nodeGroupAmiType: "AL2023_ARM_64_STANDARD"`. The `arm64-medium` pool can start
+at zero nodes. For Arm64 workloads, select `reyem.tech/node-pool: arm64-medium`
+and tolerate `dedicated=burst:NoSchedule`. Cluster Autoscaler can evaluate those
+scheduling constraints before the first node exists. Nimbus adds the workload label, the
 `nimbus.dev/node-pool` placement label, and the taint as node-template tags
 on the backing Auto Scaling group with `propagateAtLaunch: false`.
 

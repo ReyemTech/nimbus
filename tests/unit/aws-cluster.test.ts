@@ -1146,6 +1146,35 @@ describe("createEksCluster options", () => {
     expect(constructed.resources).toHaveLength(0);
   });
 
+  it("rejects a Cluster Autoscaler pool that exceeds the ASG tag quota before registering resources", () => {
+    const labels = Object.fromEntries(
+      Array.from({ length: 24 }, (_, index) => [`label-${index}`, "burst"])
+    );
+    const taints = Array.from({ length: 24 }, (_, index) => ({
+      key: `taint-${index}`,
+      value: "burst",
+      effect: "NoSchedule" as const,
+    }));
+
+    expect(() =>
+      create({ autoscalerControllerNodePoolName: "workers" }, network, {
+        ...config,
+        nodePools: [
+          baseNodePool,
+          {
+            ...baseNodePool,
+            name: "burst",
+            minNodes: 0,
+            scaling: { mode: "cluster-autoscaler" },
+            labels,
+            taints,
+          },
+        ],
+      })
+    ).toThrow('Node pool "burst" requires 51 Nimbus ASG tags, exceeding the AWS limit of 50.');
+    expect(constructed.resources).toHaveLength(0);
+  });
+
   it("limits Cluster Autoscaler discovery to selected managed pools", () => {
     create(
       {

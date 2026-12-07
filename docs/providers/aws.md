@@ -186,9 +186,12 @@ the Auto Scaling group. EKS applies the labels and taints to the Kubernetes
 nodes as they join. Each ASG tag holds one value, so taints on a Cluster
 Autoscaler-managed pool must use distinct keys.
 
-AWS limits each Auto Scaling tag key to 128 characters, including the
-node-template prefix. Nimbus rejects longer keys before registering AWS
-resources. See the [AWS scale-from-zero guide](https://docs.aws.amazon.com/eks/latest/best-practices/cas.html#scaling-from-0)
+AWS limits each Auto Scaling group to 50 tags and each tag key to 128
+characters, including the node-template prefix. Nimbus checks both limits
+before registering AWS resources. The count includes all node-template tags,
+the Nimbus cluster ownership tag, and the Cluster Autoscaler discovery tag.
+Tags added by EKS or other tools use the remaining quota.
+See the [AWS scale-from-zero guide](https://docs.aws.amazon.com/eks/latest/best-practices/cas.html#scaling-from-0)
 and [Auto Scaling tag limits](https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-tagging.html#tag-restrictions).
 
 Karpenter pools may also set `scaling.consolidationPolicy` to

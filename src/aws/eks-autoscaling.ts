@@ -11,6 +11,7 @@ import { chartPodPlacement } from "../platform/components/scheduling";
 const STABLE_LABEL = "nimbus.dev/node-pool";
 const CA_NODE_TEMPLATE_PREFIX = "k8s.io/cluster-autoscaler/node-template/";
 const ASG_TAG_KEY_MAX_LENGTH = 128;
+const ASG_TAG_MAX_COUNT = 50;
 const KARPENTER_VERSION = "1.15.3";
 const KARPENTER_GP3_MAX_SIZE_GIB = 16384;
 const NODE_TAINT_EFFECTS = new Set(["NoSchedule", "PreferNoSchedule", "NoExecute"]);
@@ -78,7 +79,15 @@ export function validateEksNodePoolScaling(config: IClusterConfig, options: IEks
       throw new Error(`The label "${STABLE_LABEL}" is reserved by Nimbus.`);
     }
     if (isClusterAutoscalerPool(pool)) {
-      for (const key of clusterAutoscalerNodeTemplateTags(pool).keys()) {
+      const metadataTags = clusterAutoscalerNodeTemplateTags(pool);
+      // Include the Nimbus cluster ownership and Cluster Autoscaler discovery tags.
+      const tagCount = metadataTags.size + 2;
+      if (tagCount > ASG_TAG_MAX_COUNT) {
+        throw new Error(
+          `Node pool "${pool.name}" requires ${tagCount} Nimbus ASG tags, exceeding the AWS limit of ${ASG_TAG_MAX_COUNT}.`
+        );
+      }
+      for (const key of metadataTags.keys()) {
         if ([...key].length > ASG_TAG_KEY_MAX_LENGTH) {
           throw new Error(
             `Node pool "${pool.name}" Cluster Autoscaler ASG tag key "${key}" exceeds ${ASG_TAG_KEY_MAX_LENGTH} characters.`

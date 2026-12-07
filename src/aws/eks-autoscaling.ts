@@ -9,6 +9,9 @@ import type { IPodDisruptionBudgetConfig } from "../availability";
 import { chartPodPlacement } from "../platform/components/scheduling";
 
 const STABLE_LABEL = "nimbus.dev/node-pool";
+const CA_NODE_TEMPLATE_PREFIX = "k8s.io/cluster-autoscaler/node-template/";
+const ASG_TAG_KEY_MAX_LENGTH = 128;
+const ASG_TAG_MAX_COUNT = 50;
 const KARPENTER_VERSION = "1.15.3";
 const KARPENTER_GP3_MAX_SIZE_GIB = 16384;
 const NODE_TAINT_EFFECTS = new Set(["NoSchedule", "PreferNoSchedule", "NoExecute"]);
@@ -23,12 +26,45 @@ export function isManagedPool(pool: IClusterConfig["nodePools"][number]): pool i
   return pool.scaling?.mode !== "karpenter";
 }
 
+function isClusterAutoscalerPool(
+  pool: IClusterConfig["nodePools"][number]
+): pool is IManagedNodePool & { readonly scaling: { readonly mode: "cluster-autoscaler" } } {
+  return pool.scaling?.mode === "cluster-autoscaler";
+}
+
+export function managedNodePoolLabels(
+  pool: IManagedNodePool,
+  controllerPlacementEnabled: boolean
+): Record<string, string> {
+  return {
+    ...pool.labels,
+    ...(controllerPlacementEnabled ? { [STABLE_LABEL]: pool.name } : {}),
+  };
+}
+
+function clusterAutoscalerNodeTemplateTags(pool: IManagedNodePool): Map<string, string> {
+  const tags = new Map<string, string>();
+  for (const [key, value] of Object.entries(managedNodePoolLabels(pool, true))) {
+    tags.set(`${CA_NODE_TEMPLATE_PREFIX}label/${key}`, value);
+  }
+  for (const { key, value, effect } of pool.taints ?? []) {
+    const tagKey = `${CA_NODE_TEMPLATE_PREFIX}taint/${key}`;
+    if (tags.has(tagKey)) {
+      throw new Error(
+        `Node pool "${pool.name}" has more than one Cluster Autoscaler taint with key "${key}".`
+      );
+    }
+    tags.set(tagKey, `${value}:${effect}`);
+  }
+  return tags;
+}
+
 /** Reject unsafe or ambiguous autoscaler ownership before registering AWS resources. */
 export function validateEksNodePoolScaling(config: IClusterConfig, options: IEksOptions): void {
   validateClusterAutoscalerOptions(options.clusterAutoscaler);
   const names = new Set<string>();
   const controllersEnabled = config.nodePools.some(
-    (pool) => pool.scaling?.mode === "cluster-autoscaler" || isKarpenterPool(pool)
+    (pool) => isClusterAutoscalerPool(pool) || isKarpenterPool(pool)
   );
   for (const pool of config.nodePools) {
     validateNodePoolTaints(pool);
@@ -41,6 +77,23 @@ export function validateEksNodePoolScaling(config: IClusterConfig, options: IEks
     names.add(pool.name);
     if (controllersEnabled && pool.labels?.[STABLE_LABEL] !== undefined) {
       throw new Error(`The label "${STABLE_LABEL}" is reserved by Nimbus.`);
+    }
+    if (isClusterAutoscalerPool(pool)) {
+      const metadataTags = clusterAutoscalerNodeTemplateTags(pool);
+      // Include the Nimbus cluster ownership and Cluster Autoscaler discovery tags.
+      const tagCount = metadataTags.size + 2;
+      if (tagCount > ASG_TAG_MAX_COUNT) {
+        throw new Error(
+          `Node pool "${pool.name}" requires ${tagCount} Nimbus ASG tags, exceeding the AWS limit of ${ASG_TAG_MAX_COUNT}.`
+        );
+      }
+      for (const key of metadataTags.keys()) {
+        if ([...key].length > ASG_TAG_KEY_MAX_LENGTH) {
+          throw new Error(
+            `Node pool "${pool.name}" Cluster Autoscaler ASG tag key "${key}" exceeds ${ASG_TAG_KEY_MAX_LENGTH} characters.`
+          );
+        }
+      }
     }
     if (isKarpenterPool(pool) && pool.scaling.instanceTypes.length === 0) {
       throw new Error(
@@ -81,7 +134,7 @@ export function validateEksNodePoolScaling(config: IClusterConfig, options: IEks
       }
     }
   }
-  const caPools = config.nodePools.filter((pool) => pool.scaling?.mode === "cluster-autoscaler");
+  const caPools = config.nodePools.filter(isClusterAutoscalerPool);
   const hasKarpenter = config.nodePools.some(isKarpenterPool);
   validateKarpenterRootVolume(options.karpenter?.rootVolume, hasKarpenter);
   const hasController = caPools.length > 0 || hasKarpenter;
@@ -361,7 +414,7 @@ export function createEksAutoscaling(
 ): pulumi.Resource[] {
   const resources: pulumi.Resource[] = [];
   const clusterRegion = cluster.arn.apply((arn) => arn.split(":")[3] ?? "us-east-1");
-  const caPools = pools.filter((pool) => pool.scaling?.mode === "cluster-autoscaler");
+  const caPools = pools.filter(isClusterAutoscalerPool);
   const karpenterPools = pools.filter(isKarpenterPool);
   const stablePool = options.autoscalerControllerNodePoolName;
   const stableSelector = { matchLabels: { [STABLE_LABEL]: stablePool ?? "" } };
@@ -466,13 +519,14 @@ export function createEksAutoscaling(
       const group = nodeGroupsByPool.get(pool.name);
       if (!group)
         throw new Error(`Cluster Autoscaler pool "${pool.name}" has no managed node group.`);
+      const autoscalingGroupName = group.resources.apply(
+        (items) => items[0]?.autoscalingGroups[0]?.name ?? ""
+      );
       resources.push(
         new aws.autoscaling.Tag(
           `${name}-ca-tag-${pool.name}`,
           {
-            autoscalingGroupName: group.resources.apply(
-              (items) => items[0]?.autoscalingGroups[0]?.name ?? ""
-            ),
+            autoscalingGroupName,
             tag: {
               key: `nimbus.dev/cluster-autoscaler/${name}`,
               value: "owned",
@@ -482,6 +536,15 @@ export function createEksAutoscaling(
           { dependsOn: [group] }
         )
       );
+      for (const [key, value] of clusterAutoscalerNodeTemplateTags(pool)) {
+        resources.push(
+          new aws.autoscaling.Tag(
+            `${name}-ca-node-template-${pool.name}/${key.slice(CA_NODE_TEMPLATE_PREFIX.length)}`,
+            { autoscalingGroupName, tag: { key, value, propagateAtLaunch: false } },
+            { dependsOn: [group] }
+          )
+        );
+      }
     }
     const caNodeGroups = caPools.flatMap((pool) => {
       const group = nodeGroupsByPool.get(pool.name);

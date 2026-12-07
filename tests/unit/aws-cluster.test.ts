@@ -988,6 +988,193 @@ describe("createEksCluster options", () => {
     });
   });
 
+  it("registers Cluster Autoscaler node-template tags for a scale-from-zero managed pool", () => {
+    create({ autoscalerControllerNodePoolName: "workers" }, network, {
+      ...config,
+      nodePools: [
+        baseNodePool,
+        {
+          name: "arm64-medium",
+          instanceType: "m7g.medium",
+          minNodes: 0,
+          maxNodes: 4,
+          scaling: { mode: "cluster-autoscaler" },
+          labels: { "reyem.tech/node-pool": "arm64-medium" },
+          taints: [{ key: "dedicated", value: "burst", effect: "NoSchedule" }],
+        },
+        {
+          name: "empty",
+          instanceType: "m7g.medium",
+          minNodes: 0,
+          maxNodes: 4,
+          scaling: { mode: "cluster-autoscaler" },
+        },
+        {
+          name: "fixed",
+          instanceType: "m7g.medium",
+          minNodes: 1,
+          maxNodes: 1,
+          scaling: { mode: "fixed" },
+          labels: { workload: "fixed" },
+          taints: [{ key: "dedicated", value: "fixed", effect: "NoExecute" }],
+        },
+        {
+          name: "karpenter",
+          scaling: { mode: "karpenter", instanceTypes: ["m7g.medium"] },
+          labels: { workload: "karpenter" },
+          taints: [{ key: "dedicated", value: "karpenter", effect: "PreferNoSchedule" }],
+        },
+      ],
+    });
+
+    const group = resourcesOf("eks.NodeGroup").find(({ name }) => name === "prod-ng-arm64-medium");
+    expect(group?.args).toMatchObject({
+      scalingConfig: { desiredSize: 0, minSize: 0, maxSize: 4 },
+      labels: {
+        "reyem.tech/node-pool": "arm64-medium",
+        "nimbus.dev/node-pool": "arm64-medium",
+      },
+      taints: [{ key: "dedicated", value: "burst", effect: "NO_SCHEDULE" }],
+    });
+
+    const metadataTags = resourcesOf("autoscaling.Tag").filter(({ args }) =>
+      (args.tag as { key: string }).key.startsWith("k8s.io/cluster-autoscaler/node-template/")
+    );
+    const asgName = "asg-prod-ng-arm64-medium";
+    const expectedTags = [
+      [
+        "k8s.io/cluster-autoscaler/node-template/label/reyem.tech/node-pool",
+        "arm64-medium",
+        asgName,
+      ],
+      [
+        "k8s.io/cluster-autoscaler/node-template/label/nimbus.dev/node-pool",
+        "arm64-medium",
+        asgName,
+      ],
+      ["k8s.io/cluster-autoscaler/node-template/taint/dedicated", "burst:NoSchedule", asgName],
+      [
+        "k8s.io/cluster-autoscaler/node-template/label/nimbus.dev/node-pool",
+        "empty",
+        "asg-prod-ng-empty",
+      ],
+    ];
+    expect(metadataTags).toHaveLength(expectedTags.length);
+    expect(metadataTags).toEqual(
+      expect.arrayContaining(
+        expectedTags.map(([key, value, groupName]) =>
+          expect.objectContaining({
+            args: {
+              autoscalingGroupName: expect.objectContaining({ value: groupName }),
+              tag: { key, value, propagateAtLaunch: false },
+            },
+            opts: {
+              dependsOn: [
+                expect.objectContaining({
+                  kind: "eks.NodeGroup",
+                  resources: expect.objectContaining({
+                    value: [{ autoscalingGroups: [{ name: groupName }] }],
+                  }),
+                }),
+              ],
+            },
+          })
+        )
+      )
+    );
+
+    const existingTags = resourcesOf("autoscaling.Tag")
+      .filter(({ args }) => (args.autoscalingGroupName as { value: string }).value === asgName)
+      .map(({ args }) => args.tag);
+    expect(existingTags).toEqual(
+      expect.arrayContaining([
+        { key: "nimbus:cluster", value: "us-east-1/prod", propagateAtLaunch: true },
+        { key: "nimbus.dev/cluster-autoscaler/prod", value: "owned", propagateAtLaunch: false },
+      ])
+    );
+  });
+
+  it.each(["label", "taint"])(
+    "rejects an oversized Cluster Autoscaler node-template %s tag before registering resources",
+    (kind) => {
+      const key = `${"x".repeat(89)}/dedicated`;
+      const metadata =
+        kind === "label"
+          ? { labels: { [key]: "burst" } }
+          : { taints: [{ key, value: "burst", effect: "NoSchedule" as const }] };
+
+      expect(() =>
+        create({ autoscalerControllerNodePoolName: "workers" }, network, {
+          ...config,
+          nodePools: [
+            baseNodePool,
+            {
+              ...baseNodePool,
+              ...metadata,
+              name: "burst",
+              minNodes: 0,
+              scaling: { mode: "cluster-autoscaler" },
+            },
+          ],
+        })
+      ).toThrow(
+        `Node pool "burst" Cluster Autoscaler ASG tag key "k8s.io/cluster-autoscaler/node-template/${kind}/${key}" exceeds 128 characters.`
+      );
+      expect(constructed.resources).toHaveLength(0);
+    }
+  );
+
+  it("rejects duplicate Cluster Autoscaler node-template taint keys before registering resources", () => {
+    expect(() =>
+      create({ autoscalerControllerNodePoolName: "workers" }, network, {
+        ...config,
+        nodePools: [
+          baseNodePool,
+          {
+            ...baseNodePool,
+            name: "burst",
+            minNodes: 0,
+            scaling: { mode: "cluster-autoscaler" },
+            taints: [
+              { key: "dedicated", value: "burst", effect: "NoSchedule" },
+              { key: "dedicated", value: "burst", effect: "NoExecute" },
+            ],
+          },
+        ],
+      })
+    ).toThrow('Node pool "burst" has more than one Cluster Autoscaler taint with key "dedicated".');
+    expect(constructed.resources).toHaveLength(0);
+  });
+
+  it("rejects a Cluster Autoscaler pool that exceeds the ASG tag quota before registering resources", () => {
+    const labels = Object.fromEntries(
+      Array.from({ length: 24 }, (_, index) => [`label-${index}`, "burst"])
+    );
+    const taints = Array.from({ length: 24 }, (_, index) => ({
+      key: `taint-${index}`,
+      value: "burst",
+      effect: "NoSchedule" as const,
+    }));
+
+    expect(() =>
+      create({ autoscalerControllerNodePoolName: "workers" }, network, {
+        ...config,
+        nodePools: [
+          baseNodePool,
+          {
+            ...baseNodePool,
+            name: "burst",
+            minNodes: 0,
+            scaling: { mode: "cluster-autoscaler" },
+            labels,
+            taints,
+          },
+        ],
+      })
+    ).toThrow('Node pool "burst" requires 51 Nimbus ASG tags, exceeding the AWS limit of 50.');
+    expect(constructed.resources).toHaveLength(0);
+  });
+
   it("limits Cluster Autoscaler discovery to selected managed pools", () => {
     create(
       {

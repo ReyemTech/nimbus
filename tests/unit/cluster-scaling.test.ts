@@ -193,6 +193,111 @@ describe("EKS node pool scaling validation", () => {
     ).toThrow(/API authentication/);
   });
 
+  it("rejects invalid Karpenter consolidation settings", () => {
+    const invalidPolicy = {
+      ...base,
+      nodePools: [
+        {
+          name: "burst",
+          scaling: {
+            mode: "karpenter",
+            instanceTypes: ["m7i.large"],
+            consolidationPolicy: "WhenBusy",
+          },
+        },
+      ],
+    } as unknown as IClusterConfig;
+    expect(() => validateEksNodePoolScaling(invalidPolicy, {})).toThrow(
+      /consolidationPolicy.*WhenEmpty/
+    );
+
+    for (const consolidateAfter of ["soon", "1.5m", "500ms", "0.5s"]) {
+      const invalidDelay = {
+        ...base,
+        nodePools: [
+          {
+            name: "burst",
+            scaling: {
+              mode: "karpenter",
+              instanceTypes: ["m7i.large"],
+              consolidateAfter,
+            },
+          },
+        ],
+      } as unknown as IClusterConfig;
+      expect(() => validateEksNodePoolScaling(invalidDelay, {})).toThrow(
+        /consolidateAfter.*integer seconds, minutes, or hours.*Never/
+      );
+    }
+
+    const validDelay = {
+      ...base,
+      nodePools: [
+        legacyPool,
+        {
+          name: "burst",
+          scaling: {
+            mode: "karpenter",
+            instanceTypes: ["m7i.large"],
+            consolidateAfter: "1h30m",
+          },
+        },
+      ],
+    } satisfies IClusterConfig;
+    expect(() =>
+      validateEksNodePoolScaling(validDelay, { autoscalerControllerNodePoolName: "steady" })
+    ).not.toThrow();
+
+    const neverDelay = {
+      ...base,
+      nodePools: [
+        legacyPool,
+        {
+          name: "burst",
+          scaling: {
+            mode: "karpenter",
+            instanceTypes: ["m7i.large"],
+            consolidateAfter: "Never",
+          },
+        },
+      ],
+    } satisfies IClusterConfig;
+    expect(() =>
+      validateEksNodePoolScaling(neverDelay, { autoscalerControllerNodePoolName: "steady" })
+    ).not.toThrow();
+  });
+
+  it("rejects malformed Karpenter disruption budgets", () => {
+    const cases = [
+      { nodes: "101%" },
+      { nodes: "-1" },
+      { nodes: "0", schedule: "@daily" },
+      { nodes: "0", duration: "10m" },
+      { nodes: "0", schedule: "@daily", duration: "10s" },
+      { nodes: "0", schedule: "   ", duration: "10m" },
+      { nodes: "0", reasons: ["Scaling"] },
+    ];
+    for (const budget of cases) {
+      const config = {
+        ...base,
+        nodePools: [
+          legacyPool,
+          {
+            name: "burst",
+            scaling: {
+              mode: "karpenter",
+              instanceTypes: ["m7i.large"],
+              disruptionBudgets: [budget],
+            },
+          },
+        ],
+      } as unknown as IClusterConfig;
+      expect(() =>
+        validateEksNodePoolScaling(config, { autoscalerControllerNodePoolName: "steady" })
+      ).toThrow(/disruption budget/i);
+    }
+  });
+
   it("requires a stable on-demand pool for controller placement", () => {
     const config = {
       ...base,

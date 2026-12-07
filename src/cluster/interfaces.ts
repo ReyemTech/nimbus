@@ -23,6 +23,18 @@ export interface INodeTaint {
   readonly effect: "NoSchedule" | "PreferNoSchedule" | "NoExecute";
 }
 
+/** Karpenter voluntary-disruption budget for one or more NodePool reasons. */
+export interface IKarpenterDisruptionBudget {
+  /** Maximum nodes to disrupt, as an integer or percentage from 0% to 100%. */
+  readonly nodes: string;
+  /** UTC cron schedule; must be supplied together with duration. */
+  readonly schedule?: string;
+  /** How long a scheduled budget applies, in hours and/or minutes. */
+  readonly duration?: string;
+  /** Disruption causes this budget limits; omitted applies to all reasons. */
+  readonly reasons?: ReadonlyArray<"Empty" | "Drifted" | "Underutilized" | "Unhealthy">;
+}
+
 /**
  * Node pool configuration.
  *
@@ -76,6 +88,12 @@ export interface IKarpenterNodePool {
     readonly capacityTypes?: ReadonlyArray<"spot" | "on-demand">;
     readonly availabilityZones?: ReadonlyArray<string>;
     readonly limits?: { readonly cpu?: string; readonly memory?: string };
+    /** Nodes that may be consolidated. Defaults to empty nodes only. */
+    readonly consolidationPolicy?: "WhenEmpty" | "WhenEmptyOrUnderutilized";
+    /** Delay after pod changes before consolidation; a duration or "Never". Defaults to "1m". */
+    readonly consolidateAfter?: string;
+    /** Optional limits on voluntary node disruptions. Omitted keeps Karpenter's default budget. */
+    readonly disruptionBudgets?: ReadonlyArray<IKarpenterDisruptionBudget>;
   };
 }
 

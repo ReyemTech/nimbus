@@ -354,6 +354,15 @@ const cluster = createCluster(
           capacityTypes: ["spot", "on-demand"],
           availabilityZones: ["ca-central-1a", "ca-central-1b"],
           limits: { cpu: "200", memory: "800Gi" },
+          disruptionBudgets: [
+            { nodes: "20%", reasons: ["Empty", "Drifted"] },
+            {
+              nodes: "0",
+              schedule: "@daily",
+              duration: "10m",
+              reasons: ["Underutilized"],
+            },
+          ],
         },
       },
     ],
@@ -421,7 +430,17 @@ create an SQS interruption queue and EventBridge rules unless disabled. The
 queue, Spot interruptions, and Karpenter consolidation can increase churn; set
 resource limits and use disruption budgets for critical workloads. Cluster
 Autoscaler changes managed-group size in whole-node increments, while
-Karpenter can choose among the configured instance types and zones.
+Karpenter can choose among the configured instance types and zones. By default,
+Nimbus only consolidates empty nodes after one minute. Set
+`scaling.consolidationPolicy: "WhenEmptyOrUnderutilized"` to allow Karpenter to
+consolidate underutilized nodes, and tune `scaling.consolidateAfter` (for
+example, `"5m"`) to give workloads more time to settle. Use `"Never"` to disable
+consolidation for that pool.
+`disruptionBudgets` can further cap voluntary disruptions; `nodes` accepts a
+nonnegative integer or a percentage from `0%` through `100%`. Scheduled budgets
+must set both `schedule` and `duration`, use UTC cron schedules, and accept
+durations in hours and/or minutes. Omit `disruptionBudgets` to keep Karpenter's
+default 10% budget.
 
 To migrate existing managed capacity to Karpenter, add a new Karpenter pool,
 move workloads with labels/affinity and taints/tolerations, verify availability,

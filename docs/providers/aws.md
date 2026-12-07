@@ -174,6 +174,20 @@ without `scaling` keep their current EKS managed-node-group behavior. Use
 adjust, or `mode: "karpenter"` for a Karpenter NodePool with instance types,
 capacity types, optional AZs, and CPU/memory limits. See the mixed example in
 [EKS mixed autoscaling](../examples/aws.md#eks-mixed-cluster-autoscaler-and-karpenter-pools).
+Karpenter pools may also set `scaling.consolidationPolicy` to
+`"WhenEmptyOrUnderutilized"` to allow consolidation of underutilized nodes;
+the default `"WhenEmpty"` only consolidates empty nodes. Set
+`scaling.consolidateAfter` to a duration such as `"5m"` to delay consolidation
+after pod changes, or `"Never"` to disable consolidation. Defaults remain
+`"1m"` and empty-only consolidation. `consolidateAfter` accepts integer seconds,
+minutes, or hours (for example, `"30s"` or `"1h30m"`), or `"Never"`, matching
+the Karpenter 1.15.3 NodePool schema.
+Use `scaling.disruptionBudgets` to set per-pool voluntary disruption limits.
+Each budget's `nodes` is a nonnegative integer or `0%` through `100%`; optional
+`reasons` are `Empty`, `Drifted`, `Underutilized`, and `Unhealthy`. Set both
+`schedule` and `duration` for a scheduled budget. Schedules use UTC cron syntax,
+and budget durations use hours and/or minutes. Omitting budgets preserves
+Karpenter's 10% default. The mixed autoscaling example shows a scheduled budget.
 For a zero-node fixed pool, Nimbus sets desired and minimum size to zero and
 maximum size to one because the EKS API requires `maxSize >= 1`.
 

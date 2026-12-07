@@ -46,6 +46,26 @@ export function validateEksNodePoolScaling(config: IClusterConfig, options: IEks
         `Karpenter node pool "${pool.name}" must specify at least one instance type.`
       );
     }
+    if (
+      isKarpenterPool(pool) &&
+      pool.scaling.consolidationPolicy !== undefined &&
+      pool.scaling.consolidationPolicy !== "WhenEmpty" &&
+      pool.scaling.consolidationPolicy !== "WhenEmptyOrUnderutilized"
+    ) {
+      throw new Error(
+        `Karpenter node pool "${pool.name}" consolidationPolicy must be "WhenEmpty" or "WhenEmptyOrUnderutilized".`
+      );
+    }
+    if (
+      isKarpenterPool(pool) &&
+      pool.scaling.consolidateAfter !== undefined &&
+      !/^(?:Never|(?:\d+(?:s|m|h))+)$/.test(pool.scaling.consolidateAfter)
+    ) {
+      throw new Error(
+        `Karpenter node pool "${pool.name}" consolidateAfter must use integer seconds, minutes, or hours (for example "30s" or "1h30m"), or "Never".`
+      );
+    }
+    if (isKarpenterPool(pool)) validateKarpenterDisruptionBudgets(pool);
     if (isManagedPool(pool) && (pool.minNodes < 0 || pool.maxNodes < pool.minNodes)) {
       throw new Error(
         `Node pool "${pool.name}" must have nonnegative minNodes and maxNodes >= minNodes.`
@@ -84,6 +104,69 @@ export function validateEksNodePoolScaling(config: IClusterConfig, options: IEks
     if (!stable || !isManagedPool(stable) || stableGuaranteedNodes < 1 || stable.spot === true) {
       throw new Error(
         "autoscalerControllerNodePoolName must name an on-demand managed node pool with at least one guaranteed node."
+      );
+    }
+  }
+}
+
+function validateKarpenterDisruptionBudgets(pool: IKarpenterNodePool): void {
+  const budgets = pool.scaling.disruptionBudgets;
+  if (budgets === undefined) return;
+  if (!Array.isArray(budgets)) {
+    throw new Error(`Karpenter node pool "${pool.name}" disruptionBudgets must be an array.`);
+  }
+  for (const [index, budget] of budgets.entries()) {
+    const label = `Karpenter node pool "${pool.name}" disruption budget ${index}`;
+    if (typeof budget !== "object" || budget === null || Array.isArray(budget)) {
+      throw new Error(`${label} must be an object.`);
+    }
+    const nodes = typeof budget.nodes === "string" ? /^(0|[1-9]\d*)(%?)$/.exec(budget.nodes) : null;
+    if (
+      !nodes ||
+      !Number.isSafeInteger(Number(nodes[1])) ||
+      (nodes[2] === "%" && Number(nodes[1]) > 100)
+    ) {
+      throw new Error(
+        `${label} nodes must be a nonnegative integer or a percentage from 0% to 100%.`
+      );
+    }
+    if ((budget.schedule === undefined) !== (budget.duration === undefined)) {
+      throw new Error(`${label} schedule and duration must be provided together.`);
+    }
+    if (
+      budget.schedule !== undefined &&
+      (typeof budget.schedule !== "string" ||
+        !budget.schedule.trim() ||
+        budget.schedule.trim() !== budget.schedule)
+    ) {
+      throw new Error(`${label} schedule must be a non-empty cron expression or supported macro.`);
+    }
+    if (budget.duration !== undefined) {
+      const duration =
+        typeof budget.duration === "string"
+          ? /^(?:(\d+)h)?(?:(\d+)m)?$/.exec(budget.duration)
+          : null;
+      if (
+        !duration ||
+        (!duration[1] && !duration[2]) ||
+        (Number(duration[1] ?? 0) === 0 && Number(duration[2] ?? 0) === 0)
+      ) {
+        throw new Error(`${label} duration must be a positive number of hours and/or minutes.`);
+      }
+    }
+    if (
+      budget.reasons !== undefined &&
+      (!Array.isArray(budget.reasons) ||
+        budget.reasons.some(
+          (reason: unknown) =>
+            reason !== "Empty" &&
+            reason !== "Drifted" &&
+            reason !== "Underutilized" &&
+            reason !== "Unhealthy"
+        ))
+    ) {
+      throw new Error(
+        `${label} reasons may contain only Empty, Drifted, Underutilized, or Unhealthy.`
       );
     }
   }
@@ -696,7 +779,20 @@ export function createEksAutoscaling(
                 },
               },
               limits: pool.scaling.limits,
-              disruption: { consolidationPolicy: "WhenEmpty", consolidateAfter: "1m" },
+              disruption: {
+                consolidationPolicy: pool.scaling.consolidationPolicy ?? "WhenEmpty",
+                consolidateAfter: pool.scaling.consolidateAfter ?? "1m",
+                ...(pool.scaling.disruptionBudgets === undefined
+                  ? {}
+                  : {
+                      budgets: pool.scaling.disruptionBudgets.map((budget) => ({
+                        nodes: budget.nodes,
+                        ...(budget.schedule === undefined ? {} : { schedule: budget.schedule }),
+                        ...(budget.duration === undefined ? {} : { duration: budget.duration }),
+                        ...(budget.reasons === undefined ? {} : { reasons: [...budget.reasons] }),
+                      })),
+                    }),
+              },
             },
           },
           { provider, dependsOn: [nodeClass] }

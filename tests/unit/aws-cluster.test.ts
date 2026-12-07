@@ -1115,6 +1115,12 @@ describe("createEksCluster options", () => {
             capacityTypes: ["spot"],
             availabilityZones: ["us-east-1a"],
             limits: { cpu: "100" },
+            consolidationPolicy: "WhenEmptyOrUnderutilized",
+            consolidateAfter: "5m",
+            disruptionBudgets: [
+              { nodes: "20%", reasons: ["Empty", "Drifted"] },
+              { nodes: "0", schedule: "@daily", duration: "10m", reasons: ["Underutilized"] },
+            ],
           },
         },
         {
@@ -1156,6 +1162,14 @@ describe("createEksCluster options", () => {
         },
       },
       limits: { cpu: "100" },
+      disruption: {
+        consolidationPolicy: "WhenEmptyOrUnderutilized",
+        consolidateAfter: "5m",
+        budgets: [
+          { nodes: "20%", reasons: ["Empty", "Drifted"] },
+          { nodes: "0", schedule: "@daily", duration: "10m", reasons: ["Underutilized"] },
+        ],
+      },
     });
     const nodeClass = resourcesOf("k8s.CustomResource").find(({ name }) =>
       name.includes("nodeclass")
@@ -1166,6 +1180,12 @@ describe("createEksCluster options", () => {
     ).toEqual([{ id: "subnet-private-a" }, { id: "subnet-private-b" }]);
     const unrestrictedPool = resourcesOf("k8s.CustomResource").find(({ name }) =>
       name.includes("pool-unrestricted")
+    );
+    expect(unrestrictedPool?.args.spec).toMatchObject({
+      disruption: { consolidationPolicy: "WhenEmpty", consolidateAfter: "1m" },
+    });
+    expect((unrestrictedPool?.args.spec as { disruption: object }).disruption).not.toHaveProperty(
+      "budgets"
     );
     expect(JSON.stringify(unrestrictedPool?.args.spec)).not.toContain(
       "topology.kubernetes.io/zone"

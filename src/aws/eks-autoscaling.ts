@@ -10,6 +10,7 @@ import { chartPodPlacement } from "../platform/components/scheduling";
 
 const STABLE_LABEL = "nimbus.dev/node-pool";
 const KARPENTER_VERSION = "1.15.3";
+const NODE_TAINT_EFFECTS = new Set(["NoSchedule", "PreferNoSchedule", "NoExecute"]);
 
 export function isKarpenterPool(
   pool: IClusterConfig["nodePools"][number]
@@ -29,6 +30,7 @@ export function validateEksNodePoolScaling(config: IClusterConfig, options: IEks
     (pool) => pool.scaling?.mode === "cluster-autoscaler" || isKarpenterPool(pool)
   );
   for (const pool of config.nodePools) {
+    validateNodePoolTaints(pool);
     if (isKarpenterPool(pool) && !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(pool.name)) {
       throw new Error(
         `Karpenter node pool name "${pool.name}" must use lowercase letters, numbers, and hyphens.`
@@ -85,6 +87,32 @@ export function validateEksNodePoolScaling(config: IClusterConfig, options: IEks
       );
     }
   }
+}
+
+function validateNodePoolTaints(pool: IClusterConfig["nodePools"][number]): void {
+  const taints = (pool as { readonly taints?: unknown }).taints;
+  if (taints === undefined) return;
+  if (!Array.isArray(taints)) {
+    throw new Error(`Node pool "${pool.name}" taints must be an array.`);
+  }
+
+  taints.forEach((taint: unknown, index: number) => {
+    if (typeof taint !== "object" || taint === null || Array.isArray(taint)) {
+      throw new Error(`Node pool "${pool.name}" taints[${index}] must be an object.`);
+    }
+    const item = taint as Record<string, unknown>;
+    if (typeof item.key !== "string" || item.key.trim().length === 0) {
+      throw new Error(`Node pool "${pool.name}" taints[${index}].key must be a nonblank string.`);
+    }
+    if (typeof item.value !== "string") {
+      throw new Error(`Node pool "${pool.name}" taints[${index}].value must be a string.`);
+    }
+    if (typeof item.effect !== "string" || !NODE_TAINT_EFFECTS.has(item.effect)) {
+      throw new Error(
+        `Node pool "${pool.name}" taints[${index}].effect must be NoSchedule, PreferNoSchedule, or NoExecute.`
+      );
+    }
+  });
 }
 
 const CA_EXPANDERS = new Set(["random", "most-pods", "least-waste", "priority"]);

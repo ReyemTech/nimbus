@@ -174,6 +174,23 @@ without `scaling` keep their current EKS managed-node-group behavior. Use
 adjust, or `mode: "karpenter"` for a Karpenter NodePool with instance types,
 capacity types, optional AZs, and CPU/memory limits. See the mixed example in
 [EKS mixed autoscaling](../examples/aws.md#eks-mixed-cluster-autoscaler-and-karpenter-pools).
+
+For each Cluster Autoscaler-managed EKS pool, Nimbus mirrors the effective node
+labels, including `nimbus.dev/node-pool`, and configured taints to the backing
+Auto Scaling group. Cluster Autoscaler uses those tags to match pending pods to
+the pool when it has zero nodes. Label tags use
+`k8s.io/cluster-autoscaler/node-template/label/<key>` with the label value.
+Taint tags use `k8s.io/cluster-autoscaler/node-template/taint/<key>` with
+`<value>:<effect>`. Nimbus sets `propagateAtLaunch: false` so the tags stay on
+the Auto Scaling group. EKS applies the labels and taints to the Kubernetes
+nodes as they join. Each ASG tag holds one value, so taints on a Cluster
+Autoscaler-managed pool must use distinct keys.
+
+AWS limits each Auto Scaling tag key to 128 characters, including the
+node-template prefix. Nimbus rejects longer keys before registering AWS
+resources. See the [AWS scale-from-zero guide](https://docs.aws.amazon.com/eks/latest/best-practices/cas.html#scaling-from-0)
+and [Auto Scaling tag limits](https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-tagging.html#tag-restrictions).
+
 Karpenter pools may also set `scaling.consolidationPolicy` to
 `"WhenEmptyOrUnderutilized"` to allow consolidation of underutilized nodes;
 the default `"WhenEmpty"` only consolidates empty nodes. Set

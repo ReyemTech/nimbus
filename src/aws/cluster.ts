@@ -14,6 +14,7 @@ import { resolveCloudTarget } from "../types";
 import {
   createEksAutoscaling,
   isKarpenterPool,
+  managedNodePoolLabels,
   validateEksNodePoolScaling,
 } from "./eks-autoscaling";
 import { createAwsClusterTags } from "./tagging";
@@ -655,10 +656,7 @@ export function createEksCluster(
                 .all([network.privateSubnetIds, network.natReady])
                 .apply(([subnetIds]) => subnetIds)
             : network.privateSubnetIds) as pulumi.Output<string[]>,
-          labels: {
-            ...(managedPool.labels ?? {}),
-            ...(controllerPlacementEnabled ? { "nimbus.dev/node-pool": managedPool.name } : {}),
-          },
+          labels: managedNodePoolLabels(managedPool, controllerPlacementEnabled),
           taints: managedPool.taints?.map((taint) => ({
             ...taint,
             effect: {

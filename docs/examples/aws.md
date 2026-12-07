@@ -345,6 +345,15 @@ const cluster = createCluster(
         labels: { "capacity.nimbus.dev/class": "steady" },
       },
       {
+        name: "arm64-medium",
+        instanceType: "m7g.medium",
+        minNodes: 0,
+        maxNodes: 4,
+        scaling: { mode: "cluster-autoscaler" },
+        labels: { "reyem.tech/node-pool": "arm64-medium" },
+        taints: [{ key: "dedicated", value: "burst", effect: "NoSchedule" }],
+      },
+      {
         name: "batch-burst",
         labels: { "capacity.nimbus.dev/class": "burst" },
         taints: [{ key: "workload", value: "batch", effect: "NoSchedule" }],
@@ -431,6 +440,13 @@ the selected group's discovery tag. Karpenter receives EC2 provisioning and
 instance-profile permissions, `iam:PassRole` only for its own worker role, and
 SQS receive/delete permissions only for its interruption queue. Keep the
 Karpenter node role separate from the controller role.
+
+The `arm64-medium` pool can start at zero nodes. For workloads that run on
+Arm64, select `reyem.tech/node-pool: arm64-medium` and tolerate
+`dedicated=burst:NoSchedule`. Cluster Autoscaler can evaluate those scheduling
+constraints before the first node exists. Nimbus adds the workload label, the
+`nimbus.dev/node-pool` placement label, and the taint as node-template tags
+on the backing Auto Scaling group with `propagateAtLaunch: false`.
 
 Controllers are placed on `autoscalerControllerNodePoolName`; keep that pool
 steady, on-demand, and large enough to host system services. Karpenter Spot pools

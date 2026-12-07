@@ -1,3 +1,11 @@
+## [3.26.1](https://github.com/ReyemTech/nimbus/compare/v3.26.0...v3.26.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **aws:** propagate CA node metadata to ASGs ([5fb1e1c](https://github.com/ReyemTech/nimbus/commit/5fb1e1cd74bb3c80c247ea6581fd0e63e9b250a8))
+* **aws:** validate CA ASG tag quotas ([97d6c72](https://github.com/ReyemTech/nimbus/commit/97d6c728388d21d816bdcae31da69ebc4d2d0b93))
+
 # [3.26.0](https://github.com/ReyemTech/nimbus/compare/v3.25.0...v3.26.0) (2026-12-07)
 
 

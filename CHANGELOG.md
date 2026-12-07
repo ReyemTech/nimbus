@@ -1,3 +1,16 @@
+# [3.25.0](https://github.com/ReyemTech/nimbus/compare/v3.24.1...v3.25.0) (2026-12-07)
+
+
+### Bug Fixes
+
+* **aws:** validate Karpenter consolidation durations ([b3edc3e](https://github.com/ReyemTech/nimbus/commit/b3edc3ec1ac4758ca359a9a3e215aed093e9e08b))
+
+
+### Features
+
+* **aws:** expose Karpenter consolidation controls ([d006c35](https://github.com/ReyemTech/nimbus/commit/d006c35147527fe8a3695ab271b27d605746d7c5))
+* **aws:** expose Karpenter disruption budgets ([8cdcbd9](https://github.com/ReyemTech/nimbus/commit/8cdcbd9111e78d60a0b425cf9f84d82be30e1966))
+
 ## [3.24.1](https://github.com/ReyemTech/nimbus/compare/v3.24.0...v3.24.1) (2026-12-07)
 
 

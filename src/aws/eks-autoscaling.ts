@@ -59,10 +59,10 @@ export function validateEksNodePoolScaling(config: IClusterConfig, options: IEks
     if (
       isKarpenterPool(pool) &&
       pool.scaling.consolidateAfter !== undefined &&
-      !/^(?:Never|(?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|s|m|h))+)$/.test(pool.scaling.consolidateAfter)
+      !/^(?:Never|(?:\d+(?:s|m|h))+)$/.test(pool.scaling.consolidateAfter)
     ) {
       throw new Error(
-        `Karpenter node pool "${pool.name}" consolidateAfter must be a nonnegative duration (for example "30s" or "1h30m") or "Never".`
+        `Karpenter node pool "${pool.name}" consolidateAfter must use integer seconds, minutes, or hours (for example "30s" or "1h30m"), or "Never".`
       );
     }
     if (isKarpenterPool(pool)) validateKarpenterDisruptionBudgets(pool);

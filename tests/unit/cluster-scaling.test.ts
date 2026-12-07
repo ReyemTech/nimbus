@@ -211,24 +211,44 @@ describe("EKS node pool scaling validation", () => {
       /consolidationPolicy.*WhenEmpty/
     );
 
-    const invalidDelay = {
+    for (const consolidateAfter of ["soon", "1.5m", "500ms", "0.5s"]) {
+      const invalidDelay = {
+        ...base,
+        nodePools: [
+          {
+            name: "burst",
+            scaling: {
+              mode: "karpenter",
+              instanceTypes: ["m7i.large"],
+              consolidateAfter,
+            },
+          },
+        ],
+      } as unknown as IClusterConfig;
+      expect(() => validateEksNodePoolScaling(invalidDelay, {})).toThrow(
+        /consolidateAfter.*integer seconds, minutes, or hours.*Never/
+      );
+    }
+
+    const validDelay = {
       ...base,
       nodePools: [
+        legacyPool,
         {
           name: "burst",
           scaling: {
             mode: "karpenter",
             instanceTypes: ["m7i.large"],
-            consolidateAfter: "soon",
+            consolidateAfter: "1h30m",
           },
         },
       ],
-    } as unknown as IClusterConfig;
-    expect(() => validateEksNodePoolScaling(invalidDelay, {})).toThrow(
-      /consolidateAfter.*duration.*Never/
-    );
+    } satisfies IClusterConfig;
+    expect(() =>
+      validateEksNodePoolScaling(validDelay, { autoscalerControllerNodePoolName: "steady" })
+    ).not.toThrow();
 
-    const validDelay = {
+    const neverDelay = {
       ...base,
       nodePools: [
         legacyPool,
@@ -243,7 +263,7 @@ describe("EKS node pool scaling validation", () => {
       ],
     } satisfies IClusterConfig;
     expect(() =>
-      validateEksNodePoolScaling(validDelay, { autoscalerControllerNodePoolName: "steady" })
+      validateEksNodePoolScaling(neverDelay, { autoscalerControllerNodePoolName: "steady" })
     ).not.toThrow();
   });
 

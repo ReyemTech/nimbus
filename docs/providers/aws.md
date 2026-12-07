@@ -179,8 +179,9 @@ Karpenter pools may also set `scaling.consolidationPolicy` to
 the default `"WhenEmpty"` only consolidates empty nodes. Set
 `scaling.consolidateAfter` to a duration such as `"5m"` to delay consolidation
 after pod changes, or `"Never"` to disable consolidation. Defaults remain
-`"1m"` and empty-only consolidation. Durations use Go syntax (for example,
-`"30s"` or `"1h30m"`).
+`"1m"` and empty-only consolidation. `consolidateAfter` accepts integer seconds,
+minutes, or hours (for example, `"30s"` or `"1h30m"`), or `"Never"`, matching
+the Karpenter 1.15.3 NodePool schema.
 Use `scaling.disruptionBudgets` to set per-pool voluntary disruption limits.
 Each budget's `nodes` is a nonnegative integer or `0%` through `100%`; optional
 `reasons` are `Empty`, `Drifted`, `Underutilized`, and `Unhealthy`. Set both

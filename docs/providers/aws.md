@@ -181,6 +181,12 @@ the default `"WhenEmpty"` only consolidates empty nodes. Set
 after pod changes, or `"Never"` to disable consolidation. Defaults remain
 `"1m"` and empty-only consolidation. Durations use Go syntax (for example,
 `"30s"` or `"1h30m"`).
+Use `scaling.disruptionBudgets` to set per-pool voluntary disruption limits.
+Each budget's `nodes` is a nonnegative integer or `0%` through `100%`; optional
+`reasons` are `Empty`, `Drifted`, `Underutilized`, and `Unhealthy`. Set both
+`schedule` and `duration` for a scheduled budget. Schedules use UTC cron syntax,
+and budget durations use hours and/or minutes. Omitting budgets preserves
+Karpenter's 10% default. The mixed autoscaling example shows a scheduled budget.
 For a zero-node fixed pool, Nimbus sets desired and minimum size to zero and
 maximum size to one because the EKS API requires `maxSize >= 1`.
 

@@ -6,6 +6,7 @@
 
 export type {
   INodeTaint,
+  IKarpenterDisruptionBudget,
   INodePool,
   IManagedNodePool,
   IKarpenterNodePool,

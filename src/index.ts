@@ -71,6 +71,7 @@ export type {
 // Cluster
 export type {
   INodeTaint,
+  IKarpenterDisruptionBudget,
   INodePool,
   IManagedNodePool,
   IKarpenterNodePool,

@@ -247,6 +247,37 @@ describe("EKS node pool scaling validation", () => {
     ).not.toThrow();
   });
 
+  it("rejects malformed Karpenter disruption budgets", () => {
+    const cases = [
+      { nodes: "101%" },
+      { nodes: "-1" },
+      { nodes: "0", schedule: "@daily" },
+      { nodes: "0", duration: "10m" },
+      { nodes: "0", schedule: "@daily", duration: "10s" },
+      { nodes: "0", schedule: "   ", duration: "10m" },
+      { nodes: "0", reasons: ["Scaling"] },
+    ];
+    for (const budget of cases) {
+      const config = {
+        ...base,
+        nodePools: [
+          legacyPool,
+          {
+            name: "burst",
+            scaling: {
+              mode: "karpenter",
+              instanceTypes: ["m7i.large"],
+              disruptionBudgets: [budget],
+            },
+          },
+        ],
+      } as unknown as IClusterConfig;
+      expect(() =>
+        validateEksNodePoolScaling(config, { autoscalerControllerNodePoolName: "steady" })
+      ).toThrow(/disruption budget/i);
+    }
+  });
+
   it("requires a stable on-demand pool for controller placement", () => {
     const config = {
       ...base,

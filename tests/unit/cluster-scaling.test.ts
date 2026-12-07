@@ -193,6 +193,60 @@ describe("EKS node pool scaling validation", () => {
     ).toThrow(/API authentication/);
   });
 
+  it("rejects invalid Karpenter consolidation settings", () => {
+    const invalidPolicy = {
+      ...base,
+      nodePools: [
+        {
+          name: "burst",
+          scaling: {
+            mode: "karpenter",
+            instanceTypes: ["m7i.large"],
+            consolidationPolicy: "WhenBusy",
+          },
+        },
+      ],
+    } as unknown as IClusterConfig;
+    expect(() => validateEksNodePoolScaling(invalidPolicy, {})).toThrow(
+      /consolidationPolicy.*WhenEmpty/
+    );
+
+    const invalidDelay = {
+      ...base,
+      nodePools: [
+        {
+          name: "burst",
+          scaling: {
+            mode: "karpenter",
+            instanceTypes: ["m7i.large"],
+            consolidateAfter: "soon",
+          },
+        },
+      ],
+    } as unknown as IClusterConfig;
+    expect(() => validateEksNodePoolScaling(invalidDelay, {})).toThrow(
+      /consolidateAfter.*duration.*Never/
+    );
+
+    const validDelay = {
+      ...base,
+      nodePools: [
+        legacyPool,
+        {
+          name: "burst",
+          scaling: {
+            mode: "karpenter",
+            instanceTypes: ["m7i.large"],
+            consolidateAfter: "Never",
+          },
+        },
+      ],
+    } satisfies IClusterConfig;
+    expect(() =>
+      validateEksNodePoolScaling(validDelay, { autoscalerControllerNodePoolName: "steady" })
+    ).not.toThrow();
+  });
+
   it("requires a stable on-demand pool for controller placement", () => {
     const config = {
       ...base,

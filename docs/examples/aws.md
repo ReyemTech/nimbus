@@ -421,7 +421,12 @@ create an SQS interruption queue and EventBridge rules unless disabled. The
 queue, Spot interruptions, and Karpenter consolidation can increase churn; set
 resource limits and use disruption budgets for critical workloads. Cluster
 Autoscaler changes managed-group size in whole-node increments, while
-Karpenter can choose among the configured instance types and zones.
+Karpenter can choose among the configured instance types and zones. By default,
+Nimbus only consolidates empty nodes after one minute. Set
+`scaling.consolidationPolicy: "WhenEmptyOrUnderutilized"` to allow Karpenter to
+consolidate underutilized nodes, and tune `scaling.consolidateAfter` (for
+example, `"5m"`) to give workloads more time to settle. Use `"Never"` to disable
+consolidation for that pool.
 
 To migrate existing managed capacity to Karpenter, add a new Karpenter pool,
 move workloads with labels/affinity and taints/tolerations, verify availability,

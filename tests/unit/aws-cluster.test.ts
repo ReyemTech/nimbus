@@ -1115,6 +1115,8 @@ describe("createEksCluster options", () => {
             capacityTypes: ["spot"],
             availabilityZones: ["us-east-1a"],
             limits: { cpu: "100" },
+            consolidationPolicy: "WhenEmptyOrUnderutilized",
+            consolidateAfter: "5m",
           },
         },
         {
@@ -1156,6 +1158,16 @@ describe("createEksCluster options", () => {
         },
       },
       limits: { cpu: "100" },
+      disruption: {
+        consolidationPolicy: "WhenEmptyOrUnderutilized",
+        consolidateAfter: "5m",
+      },
+    });
+    const unrestrictedPool = resourcesOf("k8s.CustomResource").find(({ name }) =>
+      name.includes("pool-unrestricted")
+    );
+    expect(unrestrictedPool?.args.spec).toMatchObject({
+      disruption: { consolidationPolicy: "WhenEmpty", consolidateAfter: "1m" },
     });
     const nodeClass = resourcesOf("k8s.CustomResource").find(({ name }) =>
       name.includes("nodeclass")

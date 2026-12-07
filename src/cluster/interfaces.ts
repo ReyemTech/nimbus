@@ -76,6 +76,10 @@ export interface IKarpenterNodePool {
     readonly capacityTypes?: ReadonlyArray<"spot" | "on-demand">;
     readonly availabilityZones?: ReadonlyArray<string>;
     readonly limits?: { readonly cpu?: string; readonly memory?: string };
+    /** Nodes that may be consolidated. Defaults to empty nodes only. */
+    readonly consolidationPolicy?: "WhenEmpty" | "WhenEmptyOrUnderutilized";
+    /** Delay after pod changes before consolidation; a duration or "Never". Defaults to "1m". */
+    readonly consolidateAfter?: string;
   };
 }
 

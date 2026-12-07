@@ -1,3 +1,11 @@
+## [3.24.1](https://github.com/ReyemTech/nimbus/compare/v3.24.0...v3.24.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **aws:** apply managed node pool taints ([27cc43b](https://github.com/ReyemTech/nimbus/commit/27cc43b6bbc2abcc171674e1ff7d36efb402b771))
+* **aws:** validate node pool taints ([1c46aa0](https://github.com/ReyemTech/nimbus/commit/1c46aa0127cf4080da44f8b3d8a2bad347963db3))
+
 # [3.24.0](https://github.com/ReyemTech/nimbus/compare/v3.23.0...v3.24.0) (2026-12-05)
 
 

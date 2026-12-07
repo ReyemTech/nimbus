@@ -795,6 +795,50 @@ describe("createEksCluster options", () => {
     expect(resourcesOf("eks.NodeGroup")[0]?.args.amiType).toBe("AL2023_ARM_64_STANDARD");
   });
 
+  it("passes managed-pool taints using EKS effect values", () => {
+    create(undefined, network, {
+      ...config,
+      nodePools: [
+        {
+          ...baseNodePool,
+          taints: [
+            { key: "dedicated", value: "gpu", effect: "NoSchedule" },
+            { key: "maintenance", value: "true", effect: "PreferNoSchedule" },
+            { key: "retiring", value: "true", effect: "NoExecute" },
+          ],
+        },
+      ],
+    });
+
+    expect(resourcesOf("eks.NodeGroup")[0]?.args.taints).toEqual([
+      { key: "dedicated", value: "gpu", effect: "NO_SCHEDULE" },
+      { key: "maintenance", value: "true", effect: "PREFER_NO_SCHEDULE" },
+      { key: "retiring", value: "true", effect: "NO_EXECUTE" },
+    ]);
+  });
+
+  it("omits managed-node-group taints when none are configured", () => {
+    create();
+
+    expect(resourcesOf("eks.NodeGroup")[0]?.args.taints).toBeUndefined();
+  });
+
+  it("rejects invalid managed-pool taints before registering AWS resources", () => {
+    expect(() =>
+      create(undefined, network, {
+        ...config,
+        nodePools: [
+          {
+            ...baseNodePool,
+            taints: [{ key: "dedicated", value: "gpu", effect: "Unknown" }],
+          } as unknown as (typeof config.nodePools)[number],
+        ],
+      })
+    ).toThrow(/taint/i);
+
+    expect(constructed.resources).toHaveLength(0);
+  });
+
   it("rejects managed-node-group root disks in Auto Mode", () => {
     expect(() => create({ autoMode: true, nodeGroupRootDisk: { sizeGiB: 80 } })).toThrow(
       /only to EKS managed node groups/

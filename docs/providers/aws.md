@@ -28,6 +28,22 @@ aws: ... }})`.
 | `authenticationMode` / `bootstrapClusterCreatorAdminPermissions` | EKS access configuration. Defaults preserve Nimbus's existing `API_AND_CONFIG_MAP` mode and AWS's creator-admin behavior. When creator admin is disabled, use API authentication and provide `clusterAdminRoleArn` so Nimbus can grant access before Kubernetes resources run.                                                                                                           |
 | `upgradePolicy`                                                  | Sets `supportType` to `STANDARD` or `EXTENDED`. Omitted preserves AWS's current `EXTENDED` default. `STANDARD` avoids extended-support charges but AWS automatically upgrades the control plane at end of standard support; `EXTENDED` keeps the version longer at additional cost. See [AWS upgrade policy](https://docs.aws.amazon.com/eks/latest/userguide/view-upgrade-policy.html). |
 
+Managed node pools accept Kubernetes taints through `taints`; EKS applies them to
+the nodes in that group. Effects are converted to the EKS API values, and pods
+need matching tolerations to schedule there:
+
+```typescript
+nodePools: [
+  {
+    name: "gpu",
+    instanceType: "g6.xlarge",
+    minNodes: 0,
+    maxNodes: 4,
+    taints: [{ key: "dedicated", value: "gpu", effect: "NoSchedule" }],
+  },
+],
+```
+
 On AWS networks, `privateSubnetIds` resolves after route-table associations and the NAT default route report `active`. The fck-nat Auto Scaling Group waits up to 15 minutes for one healthy in-service instance before creating the private default route. If the route remains `blackhole`, the network output fails and dependent node groups are not created. Use `natStrategy: "managed"` for AWS-managed NAT gateways.
 
 The EBS CSI option is not supported with EKS Auto Mode, which has built-in block

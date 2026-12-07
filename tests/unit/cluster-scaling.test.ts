@@ -125,6 +125,27 @@ describe("EKS node pool scaling validation", () => {
     ).not.toThrow();
   });
 
+  it("rejects malformed managed-pool taints at runtime", () => {
+    const configWithTaints = (taints: unknown): IClusterConfig =>
+      ({
+        ...base,
+        nodePools: [{ ...legacyPool, taints }],
+      }) as unknown as IClusterConfig;
+
+    const invalidCases: Array<[unknown, RegExp]> = [
+      [{}, /taints must be an array/],
+      [[null], /taints\[0\] must be an object/],
+      [[[]], /taints\[0\] must be an object/],
+      [[{ key: 1, value: "gpu", effect: "NoSchedule" }], /key must be a nonblank string/],
+      [[{ key: " ", value: "gpu", effect: "NoSchedule" }], /key must be a nonblank string/],
+      [[{ key: "dedicated", value: 1, effect: "NoSchedule" }], /value must be a string/],
+      [[{ key: "dedicated", value: "gpu", effect: "Unknown" }], /effect must be/],
+    ];
+    for (const [invalid, expected] of invalidCases) {
+      expect(() => validateEksNodePoolScaling(configWithTaints(invalid), {})).toThrow(expected);
+    }
+  });
+
   it("requires a stable managed pool for Cluster Autoscaler", () => {
     const config = {
       ...base,

@@ -301,6 +301,27 @@ provides current resource metrics; it does not replace Prometheus for history,
 dashboards, or alerting. EKS checks explicitly requested add-on versions against
 the cluster Kubernetes version.
 
+### EKS managed node group taints
+
+Use taints to reserve a managed node group for matching workloads. Pods need
+the corresponding toleration as well as a node selector or affinity when they
+must land on that pool.
+
+```typescript
+const cluster = createCluster("gpu-prod", {
+  cloud: "aws",
+  nodePools: [
+    {
+      name: "gpu",
+      instanceType: "g6.xlarge",
+      minNodes: 0,
+      maxNodes: 4,
+      taints: [{ key: "dedicated", value: "gpu", effect: "NoSchedule" }],
+    },
+  ],
+});
+```
+
 ### EKS mixed Cluster Autoscaler and Karpenter pools
 
 Use Cluster Autoscaler for steady capacity and a separate Karpenter pool for

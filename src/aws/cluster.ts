@@ -647,6 +647,14 @@ export function createEksCluster(
             ...(managedPool.labels ?? {}),
             ...(controllerPlacementEnabled ? { "nimbus.dev/node-pool": managedPool.name } : {}),
           },
+          taints: managedPool.taints?.map((taint) => ({
+            ...taint,
+            effect: {
+              NoSchedule: "NO_SCHEDULE",
+              PreferNoSchedule: "PREFER_NO_SCHEDULE",
+              NoExecute: "NO_EXECUTE",
+            }[taint.effect],
+          })),
           launchTemplate: launchTemplate
             ? {
                 id: launchTemplate.id,

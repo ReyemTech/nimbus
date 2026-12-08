@@ -340,6 +340,12 @@ export interface IDatabaseInstance {
   readonly port: pulumi.Output<number>;
   /** Database name on the server. */
   readonly database: pulumi.Output<string>;
+  /**
+   * Connection URI for this database's owner, as a secret Pulumi output.
+   * Populated by CloudNativePG; other engines may leave it undefined.
+   * Available during preview without looking up the Kubernetes connection Secret.
+   */
+  readonly connectionUri?: pulumi.Output<string>;
   /** Secrets created in target namespaces (namespace → secret name). */
   readonly secrets: Record<string, pulumi.Output<string>>;
   /** Underlying Pulumi resource for dependency wiring. */

@@ -97,6 +97,23 @@ cluster.createDatabase("langfuse", {
 //         with keys: host, port, username, password, database, uri
 ```
 
+CloudNativePG also exposes the same owner URI directly as a secret Pulumi
+output. Use it when another Pulumi resource needs a database URL during the
+first preview, before the Kubernetes Secret exists:
+
+```typescript
+const db = cluster.createDatabase("securo", { namespaces: ["securo"] });
+const databaseUrl = db.connectionUri!.apply((uri) =>
+  uri.replace(/^postgresql:/, "postgresql+asyncpg:")
+);
+```
+
+The value remains secret in Pulumi through `apply`. It contains the database
+owner credential and keeps `sslmode=require`; do not log or declassify it.
+The generated Kubernetes Secret is unchanged. This output is currently
+CloudNativePG-specific; check for `undefined` when using a shared
+`IDatabaseInstance` from another engine.
+
 ### Using in Helm Values
 
 ```typescript

@@ -266,6 +266,8 @@ export interface ICnpgConnectionSecretOptions {
   readonly username: string;
   /** The role's password, read back from its credential Secret. */
   readonly password: pulumi.Output<string>;
+  /** Precomputed secret URI to share with the database instance, when available. */
+  readonly connectionUri?: pulumi.Output<string>;
   /** Cluster read-write endpoint. */
   readonly endpoint: pulumi.Output<string>;
   /** Cluster port. */
@@ -276,6 +278,31 @@ export interface ICnpgConnectionSecretOptions {
   readonly provider: k8s.Provider;
   /** Resources each Secret must be created after — always includes the `Database` CR. */
   readonly dependsOn: ReadonlyArray<pulumi.Resource>;
+}
+
+/**
+ * Compose a PostgreSQL connection URI from the exact values used by the
+ * replicated connection Secret. The result is always marked secret, even if a
+ * caller later supplies a non-secret password output by mistake.
+ */
+export function createCnpgConnectionUri(
+  options: Pick<
+    ICnpgConnectionSecretOptions,
+    "dbName" | "username" | "password" | "endpoint" | "port"
+  >
+): pulumi.Output<string> {
+  const uriUsername = encodeUriComponentValue(options.username);
+  const uriDatabase = encodeUriComponentValue(options.dbName);
+
+  return pulumi.secret(
+    pulumi
+      .all([options.endpoint, options.port, options.password])
+      .apply(
+        ([host, port, password]) =>
+          `postgresql://${uriUsername}:${encodeUriComponentValue(password)}@${host}:${port}/` +
+          `${uriDatabase}?sslmode=${CONNECTION_SSL_MODE}`
+      )
+  );
 }
 
 /**
@@ -292,8 +319,7 @@ export function replicateCnpgConnectionSecrets(
   options: ICnpgConnectionSecretOptions
 ): Record<string, pulumi.Output<string>> {
   const { dbName, username, password, endpoint, port } = options;
-  const uriUsername = encodeUriComponentValue(username);
-  const uriDatabase = encodeUriComponentValue(dbName);
+  const connectionUri = options.connectionUri ?? createCnpgConnectionUri(options);
 
   return replicateConnectionSecrets({
     namespaces: options.namespaces,
@@ -305,13 +331,7 @@ export function replicateCnpgConnectionSecrets(
       username,
       password,
       database: dbName,
-      uri: pulumi
-        .all([endpoint, port, password])
-        .apply(
-          ([h, p, pw]) =>
-            `postgresql://${uriUsername}:${encodeUriComponentValue(pw)}@${h}:${p}/` +
-            `${uriDatabase}?sslmode=${CONNECTION_SSL_MODE}`
-        ),
+      uri: connectionUri,
     },
     labels: options.labels,
     provider: options.provider,

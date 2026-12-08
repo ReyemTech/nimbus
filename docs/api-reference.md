@@ -356,15 +356,45 @@ const db = graph.createDatabase("catalog", { namespaces: ["search"] });
 db.addRole("catalog-etl", { namespaces: ["ingest"] });
 ```
 
+### `IOperatorDatabaseConfig.extensions`
+
+Declare PostgreSQL extensions when you create a CloudNativePG database.
+
+```typescript
+const cluster = operator.createCluster("pgsql-main", { superuserAccess: false });
+const db = cluster.createDatabase("embeddings", {
+  namespaces: ["app"],
+  extensions: [{ name: "vector" }],
+});
+```
+
+`extensions` accepts a list of `IPostgresExtensionConfig` entries. Each has
+a required PostgreSQL extension `name` and optional `version` and `schema`.
+CloudNativePG reconciles each entry as `ensure: present` and can reconcile
+an already-installed extension. Omitting `extensions`, passing `[]`, or
+removing an entry leaves installed extensions in place.
+
+Extension reconciliation requires CloudNativePG 1.26 or newer, a CRD with
+`spec.extensions`, and the extension files available to PostgreSQL. Nimbus's
+default PostgreSQL 17 image includes pgvector. Custom images must supply the
+requested extensions. CloudNativePG installs them locally, so
+`superuserAccess` can stay `false`. Applications use the database owner
+credentials in the connection Secret. MariaDB and Neo4j reject `extensions`
+with `UNSUPPORTED_ROLE_OPTION`, including an empty list.
+
+When adopting this option, remove competing extension SQL from `config.sql`
+and application setup. See the [extension migration guide](./cnpg-declarative-databases.md#managing-postgresql-extensions).
+
 ### `IOperatorDatabaseConfig.sql`
 
 Raw SQL statements applied to a CloudNativePG database as its owner, after the
-database and owner role exist. Intended for one-off setup a CRD cannot express:
+database and owner role exist. Use it for one-off setup such as creating a
+schema. Declare extensions with `extensions`.
 
 ```typescript
 pg.createDatabase("warehouse", {
   namespaces: ["etl"],
-  sql: ["CREATE EXTENSION IF NOT EXISTS pgcrypto;"],
+  sql: ["CREATE SCHEMA IF NOT EXISTS staging;"],
 });
 ```
 

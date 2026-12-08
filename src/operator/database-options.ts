@@ -169,3 +169,26 @@ export function assertNoSql(
     );
   }
 }
+
+/**
+ * Reject `config.extensions` on engines other than CloudNativePG.
+ *
+ * @param dbName - Database the configuration belongs to
+ * @param config - Raw per-database configuration
+ * @param engine - Engine name as it appears in the error message
+ * @throws {AnyCloudError} code `UNSUPPORTED_ROLE_OPTION` when `extensions` is set
+ */
+export function assertNoExtensions(
+  dbName: string,
+  config: Pick<IOperatorDatabaseConfig, "extensions">,
+  engine: string
+): void {
+  if (config.extensions !== undefined) {
+    throw new AnyCloudError(
+      `Database "${dbName}" cannot use "extensions" on ${engine}. ` +
+        `PostgreSQL extensions are managed only on ${ENGINE_NAMES.CNPG}. Remove "extensions" ` +
+        "from this database configuration.",
+      ERROR_CODES.UNSUPPORTED_ROLE_OPTION
+    );
+  }
+}

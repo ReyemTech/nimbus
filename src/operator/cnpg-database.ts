@@ -2,11 +2,10 @@
  * Databases inside a CloudNativePG cluster.
  *
  * Provisioning is declarative: a `DatabaseRole` CR owns each login role and its
- * password, and a `Database` CR owns the database and its ownership. The
- * operator reconciles both continuously, so drift (a dropped role, a changed
- * owner) is corrected rather than silently persisting. Privilege grants have no
- * CRD equivalent, so they are applied by a `psql` Job authenticated as the
- * database owner — see {@link createPostgresGrantJob}.
+ * password, and a `Database` CR manages the database, its owner, and its
+ * declared extensions. The operator continuously reconciles both resources.
+ * A `psql` Job applies privilege grants as the database owner. See
+ * {@link createPostgresGrantJob}.
  *
  * @module operator/cnpg-database
  */
@@ -131,9 +130,15 @@ export function createSingleCnpgDatabaseInstance(options: ICnpgDatabaseOptions):
     provider,
   });
 
-  // Database CR: owns the database and its ownership. `spec.name` is the raw
-  // PostgreSQL identifier so the CR adopts a database created under that exact
-  // name; only metadata.name is sanitized for DNS-1123.
+  const extensions = config.extensions?.map(({ name, version, schema }) => ({
+    name,
+    ensure: ENSURE_PRESENT,
+    ...(version === undefined ? {} : { version }),
+    ...(schema === undefined ? {} : { schema }),
+  }));
+
+  // `spec.name` is the raw PostgreSQL identifier so the CR adopts a database
+  // created under that exact name. `metadata.name` is sanitized for DNS-1123.
   const database = new k8s.apiextensions.CustomResource(
     `${clusterName}-${dbName}-database-cr`,
     {
@@ -150,6 +155,7 @@ export function createSingleCnpgDatabaseInstance(options: ICnpgDatabaseOptions):
         owner: username,
         ensure: ENSURE_PRESENT,
         databaseReclaimPolicy: ownerConfig.reclaimPolicy,
+        ...(extensions === undefined ? {} : { extensions }),
       },
     },
     // The owning role must exist before CREATE DATABASE ... OWNER.

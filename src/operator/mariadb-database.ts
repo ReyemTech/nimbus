@@ -35,7 +35,12 @@ import {
   assertValidRoleName,
   resolveRoleConfig,
 } from "./grants/role-config.js";
-import { ENGINE_NAMES, assertNoForeignEngineOptions, assertNoSql } from "./database-options.js";
+import {
+  ENGINE_NAMES,
+  assertNoExtensions,
+  assertNoForeignEngineOptions,
+  assertNoSql,
+} from "./database-options.js";
 import { AnyCloudError, ERROR_CODES } from "../types/errors.js";
 import type { IRoleRegistry } from "./role-registry.js";
 import type {
@@ -96,14 +101,12 @@ export interface IMariadbDatabaseOptions {
  * @throws {AnyCloudError} code `INVALID_GRANT` when a role's grant lists no privileges
  * @throws {AnyCloudError} code `UNSUPPORTED_PRIVILEGE` when a role's grant names
  *   a privilege a database-scoped MariaDB `GRANT` cannot carry
- * @throws {AnyCloudError} code `UNSUPPORTED_ROLE_OPTION` when `dbName` is blank
- *   or `addRole()` is called with a blank name, when `config.sql` is
- *   set (MariaDB runs no SQL), when `config.owner` is set to anything but the
- *   database name, when `addRole()` is called with the database owner's own
- *   name, when `addRole()` is called with a `user`@`host` pair any other
- *   database on the same instance has already claimed, when `addRole()` is
- *   passed `login: false`, or when it is passed an `engineOptions` block
- *   belonging to another engine
+ * @throws {AnyCloudError} code `UNSUPPORTED_ROLE_OPTION` for a blank database
+ *   name, an `owner` that differs from the database name, or `sql` or
+ *   `extensions` being set. `addRole()` also throws for a blank name, the
+ *   database owner's name, a `user`@`host` pair already claimed by another
+ *   database on the instance, `login: false`, or a foreign `engineOptions`
+ *   block.
  */
 export function createSingleMariadbDatabaseInstance(
   options: IMariadbDatabaseOptions
@@ -116,6 +119,7 @@ export function createSingleMariadbDatabaseInstance(
   // Nothing here executes SQL — provisioning is CRs all the way down — so
   // `sql` is refused rather than dropped on the floor.
   assertNoSql(dbName, config, MARIADB_ENGINE_NAME);
+  assertNoExtensions(dbName, config, MARIADB_ENGINE_NAME);
 
   // MariaDB cannot honour `owner`, and rejects it rather than ignoring it.
   //

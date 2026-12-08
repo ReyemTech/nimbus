@@ -38,7 +38,12 @@ import {
   resolveRoleConfig,
 } from "./grants/role-config.js";
 import { toLabelValue } from "./resource-identity.js";
-import { ENGINE_NAMES, assertNoForeignEngineOptions, assertNoSql } from "./database-options.js";
+import {
+  ENGINE_NAMES,
+  assertNoExtensions,
+  assertNoForeignEngineOptions,
+  assertNoSql,
+} from "./database-options.js";
 import { AnyCloudError, ERROR_CODES } from "../types/errors.js";
 import type { IRoleRegistry } from "./role-registry.js";
 import type {
@@ -125,12 +130,11 @@ export interface INeo4jDatabaseOptions {
  * @param options - Deployment, database name, configuration, and provider
  * @returns The database instance, with `addRole()` bound to it
  * @throws {AnyCloudError} code `INVALID_GRANT` when a role's grant lists no privileges
- * @throws {AnyCloudError} code `UNSUPPORTED_ROLE_OPTION` when `dbName` or the
- *   resolved owner name is blank, when `config.sql` is set (Neo4j runs no SQL),
- *   or when `addRole()` is called with a blank name, with the database owner's
- *   own name, with a username any other database on the same deployment has
- *   already claimed, is passed `grants` (Neo4j Community has no RBAC), is passed
- *   `login: false`, or is passed any `engineOptions` block
+ * @throws {AnyCloudError} code `UNSUPPORTED_ROLE_OPTION` for a blank database
+ *   or resolved owner name, or `sql` or `extensions` being set. `addRole()`
+ *   also throws for a blank name, the database owner's name, a username
+ *   already claimed by another database on the deployment, any `grants`,
+ *   `login: false`, or any `engineOptions` block.
  */
 export function createSingleNeo4jDatabaseInstance(
   options: INeo4jDatabaseOptions
@@ -144,6 +148,7 @@ export function createSingleNeo4jDatabaseInstance(
   // The provisioning Job speaks Cypher, not SQL, and there is no second Job to
   // put statements in — so `sql` is refused rather than dropped on the floor.
   assertNoSql(dbName, config, NEO4J_ENGINE_NAME);
+  assertNoExtensions(dbName, config, NEO4J_ENGINE_NAME);
 
   const username = config.owner ?? dbName;
   assertValidRoleName(username, dbName);

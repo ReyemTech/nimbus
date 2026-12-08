@@ -242,6 +242,16 @@ export interface IOperatorClusterConfig {
   readonly environments?: EnvironmentOverrides<Omit<IOperatorClusterConfig, "environments">>;
 }
 
+/** A PostgreSQL extension managed by the CloudNativePG Database resource. */
+export interface IPostgresExtensionConfig {
+  /** PostgreSQL extension name, for example `vector` for pgvector. */
+  readonly name: string;
+  /** Extension version to install or upgrade to. */
+  readonly version?: string;
+  /** Existing schema in which to install the extension. */
+  readonly schema?: string;
+}
+
 /** Configuration for creating a database within a cluster. */
 export interface IOperatorDatabaseConfig {
   /** Namespaces to replicate the connection secret into. */
@@ -277,9 +287,21 @@ export interface IOperatorDatabaseConfig {
    */
   readonly reclaimPolicy?: ReclaimPolicy;
   /**
+   * PostgreSQL extensions to install and reconcile in this database.
+   * Requires CloudNativePG 1.26 or newer and extension files available to PostgreSQL.
+   * Omitting an extension leaves it installed if already present.
+   * MariaDB and Neo4j reject this option with `UNSUPPORTED_ROLE_OPTION`.
+   *
+   * @example
+   * ```typescript
+   * extensions: [{ name: "vector" }]
+   * ```
+   */
+  readonly extensions?: readonly IPostgresExtensionConfig[];
+  /**
    * Raw SQL applied to the database as its owner, after the database and owner
-   * role exist. Intended for one-off setup a CRD cannot express, such as
-   * `CREATE EXTENSION IF NOT EXISTS ...` or seeding a schema.
+   * role exist. Intended for one-off setup such as seeding a schema. Use
+   * `extensions` for declarative extension management.
    *
    * **CloudNativePG only.** It rides along in the same owner-authenticated
    * `psql` Job that reconciles grants; MariaDB (CRs only) and Neo4j (Cypher)
@@ -298,7 +320,7 @@ export interface IOperatorDatabaseConfig {
    *
    * @example
    * ```typescript
-   * sql: ["CREATE EXTENSION IF NOT EXISTS pgcrypto;"]
+   * sql: ["CREATE SCHEMA IF NOT EXISTS staging;"]
    * ```
    */
   readonly sql?: string[];

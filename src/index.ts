@@ -174,6 +174,7 @@ export type {
   IOperatorConfig,
   IOperatorClusterConfig,
   IOperatorDatabaseConfig,
+  IPostgresExtensionConfig,
   IDatabaseInstance,
   IDatabaseGrant,
   IDatabaseRole,

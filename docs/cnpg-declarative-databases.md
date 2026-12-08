@@ -32,12 +32,9 @@ kubectl get crd databases.postgresql.cnpg.io databaseroles.postgresql.cnpg.io
 ## New configuration
 
 ```typescript
-const db = cluster.createCluster("pgsql-main", {
-  // Default is now false. Set true only if something outside nimbus connects as `postgres`.
-  superuserAccess: false,
-});
+const cluster = operator.createCluster("pgsql-main", { superuserAccess: false });
 
-db.createDatabase("n8n", {
+const db = cluster.createDatabase("n8n", {
   namespaces: ["apps"],
   // "retain" (default) — dropping this call leaves the database in PostgreSQL.
   // "delete" — the operator issues DROP DATABASE / DROP ROLE when the CR is removed.
@@ -45,13 +42,52 @@ db.createDatabase("n8n", {
 });
 ```
 
-`createDatabase()` creates the database and its owner role only. Additional roles —
-with their own grants, reconciled by a `psql` Job running as the owner rather than
-superuser — are provisioned afterward via `db.addRole(name, config)`, and one-off
-setup a CRD cannot express (`CREATE EXTENSION`, seeding a schema) via
-`config.sql`. Both are documented in full, with worked examples for every engine,
-in [the API reference](./api-reference.md#dbaddrolename-config) and
-[the v3 migration guide](./migrations/v3.md).
+Use `db.addRole(name, config)` to provision additional login roles and grants.
+`config.sql` runs one-off setup, such as creating a schema, as the database
+owner. See the [API reference](./api-reference.md#dbaddrolename-config) and
+[v3 migration guide](./migrations/v3.md).
+
+## Managing PostgreSQL extensions
+
+Pass `extensions` to `cluster.createDatabase()` to install and reconcile
+extensions in that database.
+
+```typescript
+const cluster = operator.createCluster("pgsql-main", { superuserAccess: false });
+const db = cluster.createDatabase("embeddings", {
+  owner: "embeddings_app",
+  namespaces: ["apps"],
+  extensions: [{ name: "vector" }],
+});
+```
+
+The CloudNativePG instance manager reconciles each entry on the existing
+`Database` resource with `ensure: present`. Reapplying the same declaration
+is idempotent. Removing an entry, omitting `extensions`, or passing `[]`
+leaves previously installed extensions in place. Optional `version` and
+`schema` fields request a specific extension version or an existing target
+schema. PostgreSQL must support the requested version and schema changes.
+[CloudNativePG extension management](https://cloudnative-pg.io/docs/1.26/declarative_database_management/#managing-extensions-in-a-database)
+
+The extension field requires CloudNativePG **1.26 or newer** and an installed
+`Database` CRD that supports `spec.extensions`. The **1.30 or newer**
+requirement above applies to Nimbus's full database and role provisioning flow.
+PostgreSQL needs the extension's control and SQL files and any required shared
+libraries. Nimbus's default PostgreSQL 17 image includes pgvector. Custom
+images must supply the files for every declared extension.
+[CloudNativePG PostgreSQL images](https://github.com/cloudnative-pg/postgres-containers#standard-images)
+
+CloudNativePG installs extensions through its local connection, so
+`superuserAccess` can stay `false`. The replicated connection Secret contains
+the database owner's credentials. Application migrations use that account
+for database objects such as tables and indexes.
+
+To migrate an existing database, declare its extensions here and remove
+competing `CREATE EXTENSION` or `ALTER EXTENSION` statements from `config.sql`,
+init scripts, and application migrations that still run. CloudNativePG can
+reconcile an already-installed extension in place. Check the `Database`
+resource's `status.extensions` before running migrations that depend on a
+newly declared extension.
 
 ## Migrating an existing cluster
 

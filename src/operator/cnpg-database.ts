@@ -22,6 +22,7 @@ import {
 } from "./cnpg-common.js";
 import {
   additionalRoleNaming,
+  createCnpgConnectionUri,
   ownerRoleNaming,
   provisionCnpgRole,
   replicateCnpgConnectionSecrets,
@@ -162,12 +163,21 @@ export function createSingleCnpgDatabaseInstance(options: ICnpgDatabaseOptions):
     { provider, dependsOn: [cluster, owner.role] }
   );
 
+  const connectionUri = createCnpgConnectionUri({
+    dbName,
+    username,
+    password: owner.credentials.stablePassword,
+    endpoint,
+    port,
+  });
+
   const secrets = replicateCnpgConnectionSecrets({
     naming: ownerNaming,
     namespaces: ownerConfig.namespaces,
     dbName,
     username,
     password: owner.credentials.stablePassword,
+    connectionUri,
     endpoint,
     port,
     labels,
@@ -211,6 +221,7 @@ export function createSingleCnpgDatabaseInstance(options: ICnpgDatabaseOptions):
     host: endpoint,
     port,
     database: pulumi.output(dbName),
+    connectionUri,
     secrets,
     nativeResource: database,
 

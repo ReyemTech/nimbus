@@ -109,6 +109,22 @@ const pg = operator.createCluster("pgsql-main", { replicas: 2, storageGb: 20 });
 `IDatabaseInstance`. See `docs/migrations/v3.md` for the full migration story if
 you're upgrading from a version where `createDatabase()` did not use these CRDs.
 
+CloudNativePG database instances also expose `connectionUri` as a secret
+`pulumi.Output<string>`. It is assembled from the generated owner credentials,
+so it is available during preview without reading the Kubernetes Secret:
+
+```typescript
+const db = pg.createDatabase("securo", { namespaces: ["securo"] });
+const databaseUrl = db.connectionUri!.apply((uri) =>
+  uri.replace(/^postgresql:/, "postgresql+asyncpg:")
+);
+```
+
+Pulumi keeps the value secret through `apply`; do not log or declassify it.
+The URI uses the same percent-encoding and `sslmode=require` as the generated
+connection Secret. It authenticates as the database owner, not the optional
+cluster superuser. MariaDB and Neo4j may leave `connectionUri` undefined.
+
 ### `db.addRole(name, config?)`
 
 Every `IDatabaseInstance` — regardless of engine — implements `addRole()`:

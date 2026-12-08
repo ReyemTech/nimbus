@@ -295,11 +295,13 @@ export function createCnpgConnectionUri(
   const uriDatabase = encodeUriComponentValue(options.dbName);
 
   return pulumi.secret(
-    pulumi.all([options.endpoint, options.port, options.password]).apply(
-      ([host, port, password]) =>
-        `postgresql://${uriUsername}:${encodeUriComponentValue(password)}@${host}:${port}/` +
-        `${uriDatabase}?sslmode=${CONNECTION_SSL_MODE}`
-    )
+    pulumi
+      .all([options.endpoint, options.port, options.password])
+      .apply(
+        ([host, port, password]) =>
+          `postgresql://${uriUsername}:${encodeUriComponentValue(password)}@${host}:${port}/` +
+          `${uriDatabase}?sslmode=${CONNECTION_SSL_MODE}`
+      )
   );
 }
 

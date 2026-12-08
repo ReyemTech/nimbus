@@ -1,3 +1,10 @@
+# [3.27.0](https://github.com/ReyemTech/nimbus/compare/v3.26.1...v3.27.0) (2026-12-08)
+
+
+### Features
+
+* **operator/cnpg:** manage database extensions declaratively ([12c7bb6](https://github.com/ReyemTech/nimbus/commit/12c7bb654df4c3e2f7a053c4cd4b926cf5d19985))
+
 ## [3.26.1](https://github.com/ReyemTech/nimbus/compare/v3.26.0...v3.26.1) (2026-12-07)
 
 

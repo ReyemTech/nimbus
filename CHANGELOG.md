@@ -1,3 +1,10 @@
+# [3.28.0](https://github.com/ReyemTech/nimbus/compare/v3.27.0...v3.28.0) (2026-12-08)
+
+
+### Features
+
+* **operator/cnpg:** expose secret connection URI output ([362060e](https://github.com/ReyemTech/nimbus/commit/362060e587545c581f262d1b2bf49c6c2d151a7c))
+
 # [3.27.0](https://github.com/ReyemTech/nimbus/compare/v3.26.1...v3.27.0) (2026-12-08)
 
 

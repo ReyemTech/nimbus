@@ -945,6 +945,7 @@ export function createEksCluster(
     eksAddons: [...addonNames],
     awsResourceTags: tags,
     awsVpcId: network.vpcId,
+    privateSubnetCidrs: network.privateSubnetCidrs,
     awsRegion: aws.config.region ?? target.region,
   });
 }

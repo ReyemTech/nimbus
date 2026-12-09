@@ -182,6 +182,8 @@ export interface ICluster {
 
   /** AWS EKS VPC ID, exposed to AWS-specific cluster components. */
   readonly awsVpcId?: pulumi.Output<string>;
+  /** CIDR blocks of the cluster network’s private subnets, when supplied. */
+  readonly privateSubnetCidrs?: pulumi.Output<ReadonlyArray<string>>;
   /** AWS region for provider-specific cluster components. */
   readonly awsRegion?: string;
 

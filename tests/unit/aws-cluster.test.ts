@@ -313,6 +313,17 @@ describe("createEksCluster options", () => {
     expect(cluster.awsRegion).toBe("ca-central-1");
   });
 
+  it("exposes network private subnet CIDRs on the EKS cluster result", () => {
+    const privateSubnetCidrs = mockPulumi.output([
+      "10.0.10.0/24",
+      "10.0.11.0/24",
+    ]) as unknown as INetwork["privateSubnetCidrs"];
+
+    const cluster = create(undefined, { ...network, privateSubnetCidrs });
+
+    expect(cluster.privateSubnetCidrs).toBe(privateSubnetCidrs);
+  });
+
   it("applies one shared Karpenter root mapping through the cluster factory", () => {
     const rootVolume: IKarpenterRootVolumeOptions = { sizeGiB: 80 };
 

@@ -107,8 +107,12 @@ function withCloudFrontPort(
   }
   const trustedIPs = resolveCloudFrontTrustedCidrs(cloudFront, clusterPrivateSubnetCidrs);
   return pulumi.output(ports).apply<Record<string, unknown>>((resolvedPorts) => {
-    const rawCloudFront = resolvedPorts?.cloudfront as Record<string, unknown> | undefined;
-    const rawExpose = rawCloudFront?.expose as Record<string, unknown> | undefined;
+    // An entrypoint is enabled by default. Older charts reject an explicit enabled key.
+    const { enabled: _enabled, ...rawCloudFront } = (resolvedPorts?.cloudfront ?? {}) as Record<
+      string,
+      unknown
+    >;
+    const rawExpose = rawCloudFront.expose as Record<string, unknown> | undefined;
     return {
       ...resolvedPorts,
       cloudfront: {

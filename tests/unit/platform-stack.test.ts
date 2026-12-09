@@ -537,6 +537,16 @@ describe("platform stack — Traefik CloudFront entrypoint", () => {
     });
   });
 
+  it("keeps the typed CloudFront entrypoint enabled over a raw disabled flag", () => {
+    const ports = deploy({
+      cloudFront: { enabled: true, trustedCidrs: ["10.0.1.0/24"] },
+      values: { ports: { cloudfront: { enabled: false } } },
+    });
+
+    expect(ports.cloudfront).not.toHaveProperty("enabled");
+    expect(ports.cloudfront).toMatchObject({ port: 8081, expose: { default: true } });
+  });
+
   it.each(["ports", "cloudfront", "expose"])(
     "resolves Output-valued %s before enforcing typed CloudFront settings",
     async (outputLevel) => {

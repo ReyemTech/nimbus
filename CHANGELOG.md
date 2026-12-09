@@ -1,3 +1,20 @@
+# [3.29.0](https://github.com/ReyemTech/nimbus/compare/v3.28.0...v3.29.0) (2026-12-09)
+
+
+### Bug Fixes
+
+* **platform:** align the CloudFront listener and container ports ([5a90ef3](https://github.com/ReyemTech/nimbus/commit/5a90ef3f0be761b7202c51a0ba2a509d51f604c1))
+* **platform:** apply robots block to CloudFront entrypoint ([3cfdbc7](https://github.com/ReyemTech/nimbus/commit/3cfdbc7df0f3dd13723c3d47316cc72574e9cd35))
+* **platform:** harden CloudFront CIDRs and resolve Helm ports ([1f05ead](https://github.com/ReyemTech/nimbus/commit/1f05ead8e0365874db21762d0f905620299a408f))
+* **platform:** keep the opted-in CloudFront entrypoint active ([ee355de](https://github.com/ReyemTech/nimbus/commit/ee355dedb19f2a7f01aeb54a48c006afe158d928))
+* **platform:** preserve HTTP on the CloudFront entrypoint ([f2715c8](https://github.com/ReyemTech/nimbus/commit/f2715c84250f26fb90b8bcb6fcf6b598bb972c03))
+
+
+### Features
+
+* **aws:** expose private subnet CIDRs on EKS clusters ([010c674](https://github.com/ReyemTech/nimbus/commit/010c6749a64c97185c132c0aa09f3d4a9c459a7e))
+* **platform:** add trusted CloudFront Traefik entrypoint ([48c36db](https://github.com/ReyemTech/nimbus/commit/48c36db6d6fe10844d0033724a1154db33f69ced))
+
 # [3.28.0](https://github.com/ReyemTech/nimbus/compare/v3.27.0...v3.28.0) (2026-12-08)
 
 

@@ -229,7 +229,7 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
   const createdDistributions = distributionPlans.map((plan) => {
     const { distribution, hostnames } = plan;
     const resourceName = `${name}-${toResourceName(distribution.hostname)}`;
-    const originId = `${resourceName}-origin`;
+    const originId = distribution.originId ?? `${resourceName}-origin`;
     const certificate = createViewerCertificate(
       resourceName,
       distribution,
@@ -807,7 +807,7 @@ function prepareOriginRequestPolicy(
 function createVpcOrigin(
   name: string,
   config: NonNullable<ICdnConfig["vpcOrigin"]>,
-  options: Pick<ICdnConfig, "providers" | "resourceNames" | "vpcOriginProtect">
+  options: Pick<ICdnConfig, "providers" | "resourceNames" | "vpcOriginProtect" | "tags">
 ): IVpcOriginResources {
   const isNlb = config.type === "nlb-vpc";
   const loadBalancerArn = isNlb ? config.nlbArn : config.albArn;
@@ -944,13 +944,14 @@ function createVpcOrigin(
     options.resourceNames?.vpcOrigin ?? `${name}-vpc-origin`,
     {
       vpcOriginEndpointConfig: {
-        name: `${name}-vpc-origin`.slice(0, 64),
+        name: (config.endpointName ?? `${name}-vpc-origin`).slice(0, 64),
         arn: validation.apply(({ arn }) => arn),
         httpPort,
         httpsPort,
         originProtocolPolicy,
         originSslProtocols: { items: ["TLSv1.2"], quantity: 1 },
       },
+      tags: options.tags,
     },
     { provider: options.providers?.cloudFront, protect: options.vpcOriginProtect }
   );
@@ -1283,6 +1284,7 @@ function validateConfig(config: ICdnConfig, clientHostHeader: string): void {
   }
 
   const hostnames = new Set<string>();
+  const hostnameResourceSlugs = new Map<string, string>();
   for (const distribution of config.distributions) {
     if (distribution.viewerIpHeader !== undefined) {
       validateViewerIpHeader(distribution.viewerIpHeader, clientHostHeader, config);
@@ -1305,6 +1307,16 @@ function validateConfig(config: ICdnConfig, clientHostHeader: string): void {
         );
       }
       hostnames.add(hostname);
+      const slug = toResourceName(hostname);
+      const previousHostname = hostnameResourceSlugs.get(slug);
+      if (previousHostname !== undefined && previousHostname !== hostname) {
+        throw new ConfigError(
+          `CloudFront hostnames "${previousHostname}" and "${hostname}" produce the same derived resource name collision "${slug}"`,
+          "CONFIG_INVALID",
+          "distributions"
+        );
+      }
+      hostnameResourceSlugs.set(slug, hostname);
     }
 
     const unknownDnsHostname = Object.keys(distribution.dns?.records ?? {}).find(

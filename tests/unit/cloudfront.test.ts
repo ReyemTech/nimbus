@@ -368,8 +368,54 @@ describe("createAwsCloudFront", () => {
         expect((opts as { provider?: unknown } | undefined)?.provider).toBeUndefined();
       }
       expect(distributions[0]?.args.defaultCacheBehavior).toMatchObject({ cachePolicyId });
+      expect((distributions[0]?.args.origins as Array<{ originId: string }>)[0]?.originId).toBe(
+        "prod-www-reyem-tech-origin"
+      );
+      expect(distributions[0]?.args.defaultCacheBehavior).toMatchObject({
+        targetOriginId: "prod-www-reyem-tech-origin",
+      });
+      expect(distributions[0]?.args.orderedCacheBehaviors).toMatchObject([
+        { targetOriginId: "prod-www-reyem-tech-origin" },
+      ]);
+      if (isPrivate) {
+        expect(vpcOrigins[0]?.args.vpcOriginEndpointConfig).toMatchObject({
+          name: "prod-vpc-origin",
+        });
+      }
     }
   );
+
+  it("rejects distinct primary hostnames that collide after resource slug derivation", () => {
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        distributions: [
+          { ...publicDistribution, hostname: "a-b.example.com" },
+          { ...publicDistribution, hostname: "a.b-example.com" },
+        ],
+      })
+    ).toThrow(/derived resource name collision/);
+    expect(distributions).toHaveLength(0);
+    expect(originRequestPolicies).toHaveLength(0);
+    expect(aliases).toHaveLength(0);
+    expect(certificates).toHaveLength(0);
+    expect(vpcOrigins).toHaveLength(0);
+  });
+
+  it("rejects alias hostnames that collide after resource slug derivation", () => {
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        distributions: [
+          { ...publicDistribution, hostname: "one.example.com", aliases: ["a-b.example.com"] },
+          { ...publicDistribution, hostname: "two.example.com", aliases: ["a.b-example.com"] },
+        ],
+      })
+    ).toThrow(/derived resource name collision/);
+    expect(distributions).toHaveLength(0);
+    expect(originRequestPolicies).toHaveLength(0);
+    expect(aliases).toHaveLength(0);
+  });
 
   it("applies root logical names, resource protection and providers for a private origin", () => {
     const cloudFront = { ref: "edge" } as unknown as aws.Provider;
@@ -382,8 +428,10 @@ describe("createAwsCloudFront", () => {
         type: "alb-vpc",
         albArn: mockAwsState.alb.arn,
         albSecurityGroupIds: ["sg-alb-a"],
+        endpointName: "reyemtech-public-signudoc-vpc-origin",
       },
       vpcOriginProtect: true,
+      tags: { Application: "nimbus-edge" },
       resourceNames: {
         vpcOrigin: "adopt-origin",
         originRequestPolicy: "adopt-policy",
@@ -393,6 +441,7 @@ describe("createAwsCloudFront", () => {
         {
           ...publicDistribution,
           protect: true,
+          originId: "signudoc-cac-1-traefik-origin",
           resourceNames: {
             distribution: "adopt-distribution",
             dnsRecords: { "www.reyem.tech": { a: "adopt-a", aaaa: "adopt-aaaa" } },
@@ -415,6 +464,19 @@ describe("createAwsCloudFront", () => {
       expect(resource?.opts).not.toHaveProperty("parent");
     }
     expect(vpcOrigins[0]?.opts).toMatchObject({ protect: true });
+    expect(vpcOrigins[0]?.args).toMatchObject({
+      tags: { Application: "nimbus-edge" },
+      vpcOriginEndpointConfig: { name: "reyemtech-public-signudoc-vpc-origin" },
+    });
+    expect(distributions[0]?.args.origins).toMatchObject([
+      { originId: "signudoc-cac-1-traefik-origin" },
+    ]);
+    expect(distributions[0]?.args.defaultCacheBehavior).toMatchObject({
+      targetOriginId: "signudoc-cac-1-traefik-origin",
+    });
+    expect(distributions[0]?.args.orderedCacheBehaviors).toMatchObject([
+      { targetOriginId: "signudoc-cac-1-traefik-origin" },
+    ]);
     expect(distributions[0]?.opts).toMatchObject({ protect: true });
     for (const lookup of [
       aws.lb.getLoadBalancerOutput,

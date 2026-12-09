@@ -41,3 +41,23 @@ Result: **6 failed, 87 passed**. The new regression cases reproduced the incompl
 Validated the full current CloudFront Functions viewer-request disallowed/read-only header list and prefixes. Reject viewer-IP policy augmentation when a typed whitelist already has 10 headers, reporting the relevant policy setting path. Physical function names retain their current values when valid and within 64 characters; longer/invalid names use a sanitized prefix and deterministic hash while Pulumi logical names remain unchanged.
 
 AWS references: [CloudFront edge function header restrictions](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/edge-function-restrictions-all.html), [CloudFront quotas](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cloudfront-limits.html), and [CloudFormation CloudFront Function name constraints](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudfront-function.html).
+
+## Final whole-branch review fixes
+
+### RED
+
+Command: `npm test -- --run tests/unit/cloudfront.test.ts`
+
+Result: **3 failed, 128 passed**. The new tests exposed both hostname slug collisions and the ignored VPC Origin physical endpoint override/tags.
+
+### GREEN
+
+- `npm test -- --run tests/unit/cloudfront.test.ts` — **131 passed**.
+- `npm run typecheck` — passed.
+- `npx eslint src/cdn/interfaces.ts src/aws/cloudfront.ts tests/unit/cloudfront.test.ts` — passed.
+- `npx prettier --check src/cdn/interfaces.ts src/aws/cloudfront.ts tests/unit/cloudfront.test.ts` — passed.
+- `git diff --check` — passed.
+
+### Fixes and adoption names
+
+Added `vpcOrigin.endpointName` and per-distribution `originId` physical-name overrides while preserving their existing derived defaults and all Pulumi logical names. CAC-1 adoption must supply the already-deployed values: VPC Origin endpoint `reyemtech-public-signudoc-vpc-origin` (or `${clusterName}-signudoc-vpc-origin`) and distribution origin ID `signudoc-cac-1-traefik-origin`; omitting either retains the Nimbus-derived default and may cause an unexpected CloudFront update. Added pre-registration collision checks across primary and alias hostname slugs, plus caller tags on VPC Origins.

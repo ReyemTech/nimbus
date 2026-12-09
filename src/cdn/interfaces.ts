@@ -22,6 +22,8 @@ export type CloudFrontViewerProtocolPolicy = "allow-all" | "https-only" | "redir
 /** Shared private Application Load Balancer origin managed by CloudFront VPC Origins. */
 export interface IEdgeVpcAlbOriginConfig {
   readonly type: "alb-vpc";
+  /** CloudFront VPC Origin endpoint name. Defaults to the existing derived name. */
+  readonly endpointName?: string;
   /** ARN of an existing internal Application Load Balancer. */
   readonly albArn: pulumi.Input<string>;
   /** CloudFront-to-ALB protocol. Defaults to HTTPS only. */
@@ -39,6 +41,8 @@ export interface IEdgeVpcAlbOriginConfig {
 /** Shared private Network Load Balancer origin managed by CloudFront VPC Origins. */
 export interface IEdgeVpcNlbOriginConfig {
   readonly type: "nlb-vpc";
+  /** CloudFront VPC Origin endpoint name. Defaults to the existing derived name. */
+  readonly endpointName?: string;
   /** ARN of an existing internal Network Load Balancer. */
   readonly nlbArn: pulumi.Input<string>;
   /** NLB origins must use HTTP because CloudFront VPC Origins reject TLS listeners. */
@@ -151,6 +155,8 @@ export interface IEdgeDistributionResourceNames {
 export interface IEdgeDistributionConfig {
   /** Public hostname served by this distribution. */
   readonly hostname: string;
+  /** Native CloudFront origin ID. Defaults to the existing derived hostname name. */
+  readonly originId?: string;
   /** HTTPS public custom-origin hostname, normally the cluster-only origin hostname. */
   readonly originDomainName?: string;
   /** Existing ACM certificate ARN. Supply either this or managedCertificate. */

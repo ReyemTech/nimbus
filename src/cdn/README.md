@@ -97,7 +97,7 @@ and personalized content should explicitly use `CachingDisabled`.
 createCdn("public-app", {
   cloud: "aws",
   originAuth: {
-    headerName: "X-Edge-Origin-Secret",
+    headerName: "X-Reyem-Origin-Secret",
     value: config.requireSecret("originSecret"),
   },
   distributions: [
@@ -261,9 +261,14 @@ const reyemtechDistributionResourceNames = {
 
 const signudocDistributionConfig = {
   originId: "signudoc-cac-1-traefik-origin",
+  dns: { recordTypes: ["A"] }, // preserve the helper's A-only publication
   resourceNames: signudocDistributionResourceNames,
 };
 ```
+
+The existing global `hostedZoneId` (or the matching zone configuration) still determines where
+that A alias is published. `recordTypes: ["A"]` is required here because the API otherwise
+defaults alias publication to both A and AAAA.
 
 Resources or address-family records missing from the legacy helper are caller-owned and must
 not be introduced as part of adoption. In particular, the signudoc DNS config publishes A only;

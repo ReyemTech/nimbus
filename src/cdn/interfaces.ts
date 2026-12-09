@@ -144,7 +144,7 @@ export interface IEdgeDistributionResourceNames {
   readonly certificateValidation?: string;
   /** Logical names for ACM DNS validation records, keyed by certificate domain. */
   readonly certificateValidationRecords?: Readonly<Record<string, string>>;
-  readonly dnsRecords?: Readonly<Record<string, { readonly a: string; readonly aaaa: string }>>;
+  readonly dnsRecords?: Readonly<Record<string, { readonly a?: string; readonly aaaa?: string }>>;
 }
 
 /** A hostname-specific CloudFront distribution configuration. */

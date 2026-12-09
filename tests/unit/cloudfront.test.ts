@@ -1695,6 +1695,22 @@ describe("createAwsCloudFront", () => {
     });
   });
 
+  it("allows an A-only logical DNS record name override", () => {
+    const cdn = createCdn("prod", {
+      ...config,
+      distributions: [
+        {
+          ...publicDistribution,
+          resourceNames: { dnsRecords: { "www.reyem.tech": { a: "adopt-a-only" } } },
+          dns: { recordTypes: ["A"] },
+        },
+      ],
+    });
+
+    expect(aliases.map(({ name, args }) => [name, args.type])).toEqual([["adopt-a-only", "A"]]);
+    expect(cdn.nativeDnsRecords?.["www.reyem.tech"]?.aaaa).toBeUndefined();
+  });
+
   it("rejects a misspelled hostname override before creating any resources", () => {
     expect(() =>
       createCdn("prod", {

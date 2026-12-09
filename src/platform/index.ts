@@ -7,6 +7,8 @@
 export type {
   DnsProvider,
   IPlatformComponentConfig,
+  ICloudFrontTraefikConfig,
+  ITraefikConfig,
   IExternalDnsConfig,
   IRoute53ExternalDnsConfig,
   IRoute53PrivateHostedZoneConfig,

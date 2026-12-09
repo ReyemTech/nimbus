@@ -85,6 +85,8 @@ export interface INetwork {
   readonly publicSubnetIds: pulumi.Output<ReadonlyArray<string>>;
   /** IDs of private subnets created within the network. */
   readonly privateSubnetIds: pulumi.Output<ReadonlyArray<string>>;
+  /** CIDR blocks of the private subnets, in the same order as their IDs. */
+  readonly privateSubnetCidrs?: pulumi.Output<ReadonlyArray<string>>;
   /** Availability zones backing private subnets, when provider exposes them. */
   readonly privateSubnetAvailabilityZones?: pulumi.Output<ReadonlyArray<string>>;
   /** NAT gateway ID, if a NAT strategy was applied. */

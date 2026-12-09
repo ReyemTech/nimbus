@@ -138,7 +138,8 @@ function deployToCluster(
       provider,
       DEFAULT_VERSIONS.traefik,
       config.robotsBlock,
-      config.traefik?.dependsOn
+      config.traefik?.dependsOn,
+      cluster.privateSubnetCidrs
     );
   }
 

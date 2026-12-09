@@ -190,6 +190,9 @@ export function createAwsNetwork(
         .all([privateSubnetIds, associatedPrivateSubnetIds, natReady])
         .apply(([subnetIds]) => subnetIds)
     : pulumi.all([privateSubnetIds, associatedPrivateSubnetIds]).apply(([subnetIds]) => subnetIds);
+  const privateSubnetCidrs = pulumi
+    .all([privateSubnets, readyPrivateSubnetIds])
+    .apply(([subnets]) => pulumi.all(subnets.map((subnet) => subnet.cidrBlock)));
 
   return {
     name,
@@ -200,6 +203,7 @@ export function createAwsNetwork(
       pulumi.all(s.map((sub) => sub.id))
     ) as pulumi.Output<ReadonlyArray<string>>,
     privateSubnetIds: readyPrivateSubnetIds as pulumi.Output<ReadonlyArray<string>>,
+    privateSubnetCidrs,
     privateSubnetAvailabilityZones: azNames as pulumi.Output<ReadonlyArray<string>>,
     natGatewayId,
     natReady,

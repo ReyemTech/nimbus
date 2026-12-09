@@ -1,11 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockPulumi = vi.hoisted(() => {
-  const output = (value: unknown) => ({
-    __mockOutput: true,
-    value,
-    apply: (fn: (value: unknown) => unknown) => output(fn(value)),
-  });
+  type MockOutput = {
+    __mockOutput: true;
+    value: unknown;
+    apply: (fn: (value: unknown) => unknown) => MockOutput;
+  };
+  const output = (value: unknown): MockOutput =>
+    typeof value === "object" && value !== null && "__mockOutput" in value
+      ? (value as MockOutput)
+      : { __mockOutput: true, value, apply: (fn) => output(fn(value)) };
   return {
     output,
     all: (values: ReadonlyArray<unknown>) =>
@@ -58,7 +62,9 @@ vi.mock("@pulumi/aws", () => {
       },
       Subnet: class {
         readonly id = output("subnet-123");
+        readonly cidrBlock;
         constructor(name: string, args: Record<string, unknown>) {
+          this.cidrBlock = output(args.cidrBlock);
           record("ec2.Subnet", name, args);
         }
       },
@@ -146,6 +152,18 @@ beforeEach(() => {
 });
 
 describe("createAwsNetwork NAT readiness", () => {
+  it("exposes private subnet CIDRs in the configured subnet order", () => {
+    const network = createAwsNetwork("prod", {
+      cloud: "aws",
+      cidr: "10.0.0.0/16",
+      natStrategy: "managed",
+    });
+
+    expect(network.privateSubnetCidrs).toMatchObject({
+      value: ["10.0.10.0/24", "10.0.11.0/24"],
+    });
+  });
+
   it("adds the cluster identifier to dedicated network resources only when requested", () => {
     mockAwsConfig.region = "ca-central-1";
     createAwsNetwork("prod", {

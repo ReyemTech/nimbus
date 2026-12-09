@@ -151,7 +151,8 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
         .filter((plan) => plan !== undefined),
       originRequestPolicy: validateDistributionPolicies(
         distribution,
-        config.vpcOrigin !== undefined
+        config.vpcOrigin !== undefined,
+        distribution.viewerIpHeader
       ),
     };
   });
@@ -161,19 +162,20 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
   const cloudFrontProvider = config.providers?.cloudFront;
   const cloudFrontOptions = cloudFrontProvider ? { provider: cloudFrontProvider } : undefined;
   const vpcOrigin = config.vpcOrigin ? createVpcOrigin(name, config.vpcOrigin, config) : undefined;
-  const privateClientHostFunction = vpcOrigin
-    ? new aws.cloudfront.Function(
-        config.resourceNames?.clientHostFunction ?? `${name}-client-host`,
-        {
-          name: `${name}-client-host`,
-          runtime: "cloudfront-js-2.0",
-          publish: true,
-          comment: "Bind the trusted client-host header to the viewer Host",
-          code: `function handler(event) {\n  var request = event.request;\n  request.headers[${JSON.stringify(clientHostHeader.toLowerCase())}] = { value: request.headers.host.value };\n  return request;\n}`,
-        },
-        cloudFrontOptions
-      )
-    : undefined;
+  const privateClientHostFunction =
+    vpcOrigin && config.distributions.some(({ viewerIpHeader }) => !viewerIpHeader)
+      ? new aws.cloudfront.Function(
+          config.resourceNames?.clientHostFunction ?? `${name}-client-host`,
+          {
+            name: `${name}-client-host`,
+            runtime: "cloudfront-js-2.0",
+            publish: true,
+            comment: "Bind the trusted client-host header to the viewer Host",
+            code: `function handler(event) {\n  var request = event.request;\n  request.headers[${JSON.stringify(clientHostHeader.toLowerCase())}] = { value: request.headers.host.value };\n  return request;\n}`,
+          },
+          cloudFrontOptions
+        )
+      : undefined;
   const privateClientHostFunctionAssociations = privateClientHostFunction
     ? [{ eventType: "viewer-request", functionArn: privateClientHostFunction.arn }]
     : undefined;
@@ -225,6 +227,22 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
     const defaultAllowedMethods = distribution.allowedMethods ?? DEFAULT_ALLOWED_METHODS;
     const defaultCachedMethods = distribution.cachedMethods ?? DEFAULT_CACHED_METHODS;
     const defaultViewerProtocolPolicy = distribution.viewerProtocolPolicy ?? "redirect-to-https";
+    const distributionViewerFunction = distribution.viewerIpHeader
+      ? new aws.cloudfront.Function(
+          distribution.resourceNames?.clientIpFunction ?? `${resourceName}-viewer-ip`,
+          {
+            name: `${resourceName}-viewer-ip`,
+            runtime: "cloudfront-js-2.0",
+            publish: true,
+            comment: "Set the configured viewer IP request header",
+            code: `function handler(event) {\n  var request = event.request;\n${vpcOrigin ? `  request.headers[${JSON.stringify(clientHostHeader.toLowerCase())}] = { value: request.headers.host.value };\n` : ""}  request.headers[${JSON.stringify(distribution.viewerIpHeader.toLowerCase())}] = { value: event.viewer.ip };\n  return request;\n}`,
+          },
+          cloudFrontOptions
+        )
+      : undefined;
+    const requestFunctionAssociations = distributionViewerFunction
+      ? [{ eventType: "viewer-request", functionArn: distributionViewerFunction.arn }]
+      : privateClientHostFunctionAssociations;
     const domainName = vpcOrigin?.originDnsName ?? distribution.originDomainName;
     if (!domainName) {
       throw new ConfigError(
@@ -269,18 +287,45 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
           responseHeadersPolicyId: defaultResponseHeadersPolicyId,
           targetOriginId: originId,
           viewerProtocolPolicy: defaultViewerProtocolPolicy,
-          functionAssociations: privateClientHostFunctionAssociations,
+          functionAssociations: requestFunctionAssociations,
         },
-        orderedCacheBehaviors: distribution.orderedCacheBehaviors?.map((behavior) => ({
-          allowedMethods: [...(behavior.allowedMethods ?? defaultAllowedMethods)],
-          cachedMethods: [...(behavior.cachedMethods ?? defaultCachedMethods)],
-          cachePolicyId: behavior.cachePolicyId ?? defaultCachePolicyId,
-          originRequestPolicyId: behavior.originRequestPolicyId ?? defaultOriginRequestPolicyId,
-          pathPattern: behavior.pathPattern,
-          targetOriginId: originId,
-          viewerProtocolPolicy: behavior.viewerProtocolPolicy ?? defaultViewerProtocolPolicy,
-          functionAssociations: privateClientHostFunctionAssociations,
-        })),
+        orderedCacheBehaviors: distribution.orderedCacheBehaviors?.map((behavior, index) => {
+          const behaviorOriginRequestPolicy = behavior.originRequestPolicy
+            ? new aws.cloudfront.OriginRequestPolicy(
+                `${resourceName}-${index + 1}-origin-request`,
+                prepareOriginRequestPolicy(
+                  behavior.originRequestPolicy,
+                  vpcOrigin !== undefined,
+                  distribution.viewerIpHeader
+                ),
+                cloudFrontOptions
+              )
+            : undefined;
+          const behaviorResponseHeadersPolicy = behavior.responseHeadersPolicy
+            ? new aws.cloudfront.ResponseHeadersPolicy(
+                `${resourceName}-${index + 1}-response-headers`,
+                behavior.responseHeadersPolicy,
+                cloudFrontOptions
+              )
+            : undefined;
+          return {
+            allowedMethods: [...(behavior.allowedMethods ?? defaultAllowedMethods)],
+            cachedMethods: [...(behavior.cachedMethods ?? defaultCachedMethods)],
+            cachePolicyId: behavior.cachePolicyId ?? defaultCachePolicyId,
+            originRequestPolicyId:
+              behavior.originRequestPolicyId ??
+              behaviorOriginRequestPolicy?.id ??
+              defaultOriginRequestPolicyId,
+            responseHeadersPolicyId:
+              behavior.responseHeadersPolicyId ??
+              behaviorResponseHeadersPolicy?.id ??
+              defaultResponseHeadersPolicyId,
+            pathPattern: behavior.pathPattern,
+            targetOriginId: originId,
+            viewerProtocolPolicy: behavior.viewerProtocolPolicy ?? defaultViewerProtocolPolicy,
+            functionAssociations: requestFunctionAssociations,
+          };
+        }),
         priceClass: "PriceClass_100",
         restrictions: { geoRestriction: { restrictionType: "none" } },
         webAclId: config.webAclArn,
@@ -630,7 +675,8 @@ function createAliasRecords(
 
 function validateDistributionPolicies(
   distribution: IEdgeDistributionConfig,
-  privateOrigin: boolean
+  privateOrigin: boolean,
+  viewerIpHeader?: string
 ): IEdgeDistributionConfig["originRequestPolicy"] {
   const {
     originRequestPolicy,
@@ -652,11 +698,37 @@ function validateDistributionPolicies(
       "responseHeadersPolicy"
     );
   }
-  if (!privateOrigin || !originRequestPolicy) return originRequestPolicy;
+  for (const behavior of distribution.orderedCacheBehaviors ?? []) {
+    if (behavior.originRequestPolicy && behavior.originRequestPolicyId !== undefined) {
+      throw new ConfigError(
+        "originRequestPolicy and originRequestPolicyId are mutually exclusive",
+        "CONFIG_INVALID",
+        "orderedCacheBehaviors.originRequestPolicy"
+      );
+    }
+    if (behavior.responseHeadersPolicy && behavior.responseHeadersPolicyId !== undefined) {
+      throw new ConfigError(
+        "responseHeadersPolicy and responseHeadersPolicyId are mutually exclusive",
+        "CONFIG_INVALID",
+        "orderedCacheBehaviors.responseHeadersPolicy"
+      );
+    }
+  }
+  return originRequestPolicy
+    ? prepareOriginRequestPolicy(originRequestPolicy, privateOrigin, viewerIpHeader)
+    : undefined;
+}
 
+function prepareOriginRequestPolicy(
+  originRequestPolicy: NonNullable<IEdgeDistributionConfig["originRequestPolicy"]>,
+  privateOrigin: boolean,
+  viewerIpHeader?: string
+): NonNullable<IEdgeDistributionConfig["originRequestPolicy"]> {
+  if (!privateOrigin && !viewerIpHeader) return originRequestPolicy;
   const headersConfig = pulumi.output(originRequestPolicy.headersConfig).apply((headers) => {
     const listsHost = headers.headers?.items?.some((header) => header.toLowerCase() === "host");
     const forwardsHost =
+      !privateOrigin ||
       headers.headerBehavior === "allViewer" ||
       headers.headerBehavior === "allViewerAndWhitelistCloudFront" ||
       (headers.headerBehavior === "whitelist" && listsHost) ||
@@ -668,7 +740,22 @@ function validateDistributionPolicies(
         "originRequestPolicy.headersConfig"
       );
     }
-    return headers;
+    if (!viewerIpHeader) return headers;
+    const items = [...(headers.headers?.items ?? [])];
+    const hasIp = items.some((header) => header.toLowerCase() === viewerIpHeader.toLowerCase());
+    if (headers.headerBehavior === "none") {
+      return { headerBehavior: "whitelist", headers: { items: [viewerIpHeader] } };
+    }
+    if (headers.headerBehavior === "whitelist" && !hasIp) items.push(viewerIpHeader);
+    if (headers.headerBehavior === "allExcept" && hasIp) {
+      return {
+        ...headers,
+        headers: {
+          items: items.filter((header) => header.toLowerCase() !== viewerIpHeader.toLowerCase()),
+        },
+      };
+    }
+    return headers.headerBehavior === "whitelist" ? { ...headers, headers: { items } } : headers;
   });
   return { ...originRequestPolicy, headersConfig };
 }
@@ -1153,6 +1240,9 @@ function validateConfig(config: ICdnConfig, clientHostHeader: string): void {
 
   const hostnames = new Set<string>();
   for (const distribution of config.distributions) {
+    if (distribution.viewerIpHeader !== undefined) {
+      validateViewerIpHeader(distribution.viewerIpHeader, clientHostHeader, config);
+    }
     const aliases = [distribution.hostname, ...(distribution.aliases ?? [])];
     for (const alias of aliases) {
       const hostname = alias.toLowerCase();
@@ -1225,6 +1315,39 @@ function validateCustomHeader(header: string, configKey: string): void {
       `${configKey} must not use the ${FORWARDED_HEADER_PREFIX} or ${RESERVED_HEADER_PREFIX} prefix`,
       "CONFIG_INVALID",
       configKey
+    );
+  }
+}
+
+function validateViewerIpHeader(
+  header: string,
+  clientHostHeader: string,
+  config: ICdnConfig
+): void {
+  const normalized = header.toLowerCase();
+  const originAuthHeader = config.originAuth?.headerName ?? config.originSecretHeader;
+  if (!/^[!#$%&'*+.^_`|~0-9a-z-]+$/i.test(header)) {
+    throw new ConfigError(
+      "viewerIpHeader must be a valid HTTP header name",
+      "CONFIG_INVALID",
+      "viewerIpHeader"
+    );
+  }
+  if (
+    normalized.startsWith("x-forwarded-") ||
+    normalized.startsWith("x-edge-") ||
+    normalized.startsWith("x-amz-") ||
+    normalized.startsWith("cloudfront-") ||
+    ["host", "accept-encoding", "content-length", "transfer-encoding", "via"].includes(
+      normalized
+    ) ||
+    normalized === clientHostHeader.toLowerCase() ||
+    (originAuthHeader !== undefined && normalized === originAuthHeader.toLowerCase())
+  ) {
+    throw new ConfigError(
+      "viewerIpHeader must not use a reserved header or collide with clientHostHeader/origin authentication",
+      "CONFIG_INVALID",
+      "viewerIpHeader"
     );
   }
 }

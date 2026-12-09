@@ -924,6 +924,117 @@ describe("createAwsCloudFront", () => {
     ]);
   });
 
+  it("inherits distribution policies and creates behavior-specific response policies", () => {
+    const responsePolicy = {
+      corsConfig: { accessControlAllowCredentials: false, accessControlMaxAgeSec: 0 },
+    } as unknown as aws.cloudfront.ResponseHeadersPolicyArgs;
+    createAwsCloudFront("prod", {
+      ...config,
+      distributions: [
+        {
+          ...publicDistribution,
+          responseHeadersPolicy: responsePolicy,
+          orderedCacheBehaviors: [
+            {
+              pathPattern: "/api/*",
+              responseHeadersPolicy: responsePolicy,
+              originRequestPolicy: typedOriginRequestPolicy,
+              cachePolicyId: "api-cache-disabled",
+              allowedMethods: ["GET", "HEAD", "POST"],
+              cachedMethods: ["GET", "HEAD"],
+            },
+          ],
+        },
+      ],
+    });
+    expect(originRequestPolicies.map(({ name }) => name)).toContain(
+      "prod-www-reyem-tech-1-origin-request"
+    );
+    expect(responseHeadersPolicies.map(({ name }) => name)).toEqual([
+      "prod-www-reyem-tech-response-headers",
+      "prod-www-reyem-tech-1-response-headers",
+    ]);
+    expect(distributions[0]?.args.orderedCacheBehaviors).toMatchObject([
+      {
+        cachePolicyId: "api-cache-disabled",
+        originRequestPolicyId: "prod-www-reyem-tech-1-origin-request-id",
+        responseHeadersPolicyId: "prod-www-reyem-tech-1-response-headers-id",
+      },
+    ]);
+  });
+
+  it("rejects mutually exclusive typed policy and ID options on ordered behaviors", () => {
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        distributions: [
+          {
+            ...publicDistribution,
+            orderedCacheBehaviors: [
+              {
+                pathPattern: "/api/*",
+                originRequestPolicy: typedOriginRequestPolicy,
+                originRequestPolicyId: "external-origin",
+              },
+            ],
+          },
+        ],
+      })
+    ).toThrow(/mutually exclusive/);
+  });
+
+  it("creates no viewer IP function unless configured", () => {
+    createAwsCloudFront("prod", config);
+    expect(cloudFrontFunctions).toHaveLength(0);
+  });
+
+  it("injects viewer IP from CloudFront and forwards it without changing X-Forwarded-For", () => {
+    createAwsCloudFront("prod", {
+      ...config,
+      distributions: [
+        {
+          ...publicDistribution,
+          viewerIpHeader: "X-Reyem-Viewer-IP",
+          orderedCacheBehaviors: [{ pathPattern: "/api/*" }],
+        },
+      ],
+    });
+    expect(cloudFrontFunctions).toHaveLength(1);
+    expect(cloudFrontFunctions[0]?.args.code).toContain("event.viewer.ip");
+    expect(cloudFrontFunctions[0]?.args.code).not.toContain("x-forwarded-for");
+    expect(originRequestPolicies[0]?.args.headersConfig).toMatchObject({
+      headerBehavior: "allExcept",
+      headers: { items: ["Host"] },
+    });
+    expect(distributions[0]?.args.defaultCacheBehavior).toMatchObject({
+      functionAssociations: expect.arrayContaining([
+        expect.objectContaining({ eventType: "viewer-request" }),
+      ]),
+    });
+    expect(
+      (
+        distributions[0]?.args.orderedCacheBehaviors as Array<{ functionAssociations: unknown[] }>
+      )[0]?.functionAssociations
+    ).toHaveLength(1);
+  });
+
+  it("rejects invalid and colliding viewer IP header names", () => {
+    for (const viewerIpHeader of [
+      "X-Forwarded-For",
+      "X-Reyem-Client-Host",
+      "X-Reyem-Origin-Trial",
+      "Bad Header",
+      "Content-Length",
+    ]) {
+      expect(() =>
+        createAwsCloudFront("prod", {
+          ...config,
+          distributions: [{ ...publicDistribution, viewerIpHeader }],
+        })
+      ).toThrow();
+    }
+  });
+
   it("rejects duplicate host aliases and cached methods outside allowed methods", () => {
     expect(() =>
       createAwsCloudFront("prod", {

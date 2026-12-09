@@ -67,8 +67,14 @@ export interface IEdgeOrderedCacheBehavior {
   readonly pathPattern: string;
   /** Cache policy ID, including an AWS managed policy or an IaC-created custom policy. */
   readonly cachePolicyId?: pulumi.Input<string>;
-  /** Optional origin request policy ID. Defaults to the distribution's policy. */
+  /** Optional origin request policy ID. Defaults to the distribution's policy; caller must forward viewerIpHeader. */
   readonly originRequestPolicyId?: pulumi.Input<string>;
+  /** Create an ordered-behavior origin request policy. */
+  readonly originRequestPolicy?: Omit<aws.cloudfront.OriginRequestPolicyArgs, "name">;
+  /** Optional response headers policy ID. */
+  readonly responseHeadersPolicyId?: pulumi.Input<string>;
+  /** Create an ordered-behavior response headers policy. */
+  readonly responseHeadersPolicy?: Omit<aws.cloudfront.ResponseHeadersPolicyArgs, "name">;
   /** Optional allowed viewer methods. Defaults to the distribution's methods. */
   readonly allowedMethods?: ReadonlyArray<CloudFrontAllowedMethod>;
   /** Optional methods CloudFront may cache. Defaults to the distribution's methods. */
@@ -161,7 +167,7 @@ export interface IEdgeDistributionConfig {
   readonly aliases?: ReadonlyArray<string>;
   /** Optional default cache policy. Defaults vary by origin type. */
   readonly cachePolicyId?: pulumi.Input<string>;
-  /** Optional existing default origin request policy. Defaults vary by origin type. */
+  /** Optional existing default origin request policy. Defaults vary by origin type; caller must forward viewerIpHeader. */
   readonly originRequestPolicyId?: pulumi.Input<string>;
   /** Create a default origin request policy. Private origins require viewer Host forwarding. */
   readonly originRequestPolicy?: Omit<aws.cloudfront.OriginRequestPolicyArgs, "name">;
@@ -177,6 +183,8 @@ export interface IEdgeDistributionConfig {
   readonly viewerProtocolPolicy?: CloudFrontViewerProtocolPolicy;
   /** Path-specific CloudFront behaviors evaluated before the default behavior. */
   readonly orderedCacheBehaviors?: ReadonlyArray<IEdgeOrderedCacheBehavior>;
+  /** Inject the viewer's IP into this header at the edge. Caller-supplied origin policy IDs must forward it. */
+  readonly viewerIpHeader?: string;
 }
 
 /** Configuration for the trusted-edge CloudFront distributions. */

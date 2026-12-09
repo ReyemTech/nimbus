@@ -460,10 +460,10 @@ describe("platform stack — Traefik CloudFront entrypoint", () => {
 
   it("allows a custom CloudFront entrypoint port", () => {
     const ports = deploy({
-      cloudFront: { enabled: true, port: 8443, trustedCidrs: ["10.0.1.0/24"] },
+      cloudFront: { enabled: true, port: 18081, trustedCidrs: ["10.0.1.0/24"] },
     });
 
-    expect(ports.cloudfront).toMatchObject({ port: 8443, exposedPort: 8443 });
+    expect(ports.cloudfront).toMatchObject({ port: 18081, exposedPort: 18081 });
   });
 
   it("rejects an invalid CloudFront entrypoint port", () => {
@@ -537,6 +537,16 @@ describe("platform stack — Traefik CloudFront entrypoint", () => {
     });
   });
 
+  it("keeps the typed CloudFront entrypoint HTTP-only and preserves its middleware", () => {
+    const middlewares = ["test@kubernetescrd"];
+    const ports = deploy({
+      cloudFront: { enabled: true, trustedCidrs: ["10.0.1.0/24"] },
+      values: { ports: { cloudfront: { http: { tls: { enabled: true }, middlewares } } } },
+    });
+
+    expect(ports.cloudfront.http).toEqual({ middlewares });
+  });
+
   it("keeps the typed CloudFront entrypoint enabled over a raw disabled flag", () => {
     const ports = deploy({
       cloudFront: { enabled: true, trustedCidrs: ["10.0.1.0/24"] },
@@ -566,7 +576,7 @@ describe("platform stack — Traefik CloudFront entrypoint", () => {
           cloudfront: outputLevel === "cloudfront" ? output(cloudfront) : cloudfront,
         };
         const ports = deployTraefikPorts({
-          cloudFront: { enabled: true, port: 8443, trustedCidrs: ["10.0.1.0/24"] },
+          cloudFront: { enabled: true, port: 18081, trustedCidrs: ["10.0.1.0/24"] },
           values: { ports: outputLevel === "ports" ? output(rawPorts) : rawPorts },
         });
         const resolvedPorts = await new Promise<unknown>((resolve) => {
@@ -576,8 +586,8 @@ describe("platform stack — Traefik CloudFront entrypoint", () => {
         expect(resolvedPorts).toMatchObject({
           custom: { port: 9000 },
           cloudfront: {
-            port: 8443,
-            exposedPort: 8443,
+            port: 18081,
+            exposedPort: 18081,
             expose: { default: true, internal: true },
             forwardedHeaders: { trustedIPs: ["10.0.1.0/24"] },
             http: { middlewares: ["test@kubernetescrd"] },

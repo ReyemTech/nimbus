@@ -24,18 +24,29 @@ const platform = createPlatformStack("platform", {
 });
 ```
 
-Leave `traefik.cloudFront` unset to keep your current setup. To move an existing distribution
-managed by Nimbus `createCdn` to the dedicated port, start from the
-[private NLB VPC Origin example](examples/aws.md#shared-private-traefik-nlb-with-http-vpc-origin),
-which uses port `80`.
+Leave `traefik.cloudFront` unset to keep your current setup. For a new CDN, set the VPC Origin
+HTTP port to the dedicated listener port when you create it.
 
-1. Deploy the Traefik entrypoint and expose the matching Kubernetes Service port. For each route
-   with explicit `entryPoints`, add `cloudfront` alongside the entrypoints it already uses. Add
-   a TCP listener on the new port and keep the existing listener during the cutover. If you manage
-   the Traefik Service yourself, add a matching Service port with `targetPort: cloudfront`.
-2. Keep the original NLB security group attached. Create a temporary security group in the same
-   VPC that allows inbound TCP on the new port only from `CloudFront-VPCOrigins-Service-SG`.
-   Attach the temporary group to the NLB. For a Service managed by the AWS Load Balancer Controller,
+### Move an existing Nimbus-managed VPC Origin to the dedicated port
+
+**An in-place port change on an associated Nimbus-managed VPC Origin is unsupported.**
+Changing `vpcOrigin.httpPort` on the [port 80 example](examples/aws.md#shared-private-traefik-nlb-with-http-vpc-origin)
+while a distribution still references the origin results in HTTP 409
+`CannotUpdateEntityWhileInUse`. AWS requires you to remove the origin from **every** distribution
+before updating or deleting it. See the [AWS VPC Origin update procedure](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html#update-vpc-origin)
+and the [UpdateVpcOrigin API](https://docs.aws.amazon.com/cloudfront/latest/APIReference/API_UpdateVpcOrigin.html).
+
+`createCdn` owns the VPC Origin and its distribution associations together. It has no input for
+a caller-created VPC Origin ID and cannot adopt a replacement automatically. A staged migration
+requires the caller to coordinate the associations and their Pulumi ownership across these steps.
+
+1. Deploy the Traefik entrypoint and matching NLB TCP listener. For routes with explicit
+   `entryPoints`, add `cloudfront` alongside the current entrypoints. If you manage the Service
+   yourself, expose the new port with `targetPort: cloudfront`. Keep the old listener serving.
+2. Keep the original NLB security group attached and select only that group in
+   `vpcOrigin.nlbSecurityGroupIds` for Nimbus's managed ingress rule. Stage access on a temporary
+   NLB security group in the same VPC. Allow inbound TCP on the new port only from
+   `CloudFront-VPCOrigins-Service-SG`. For a Service managed by the AWS Load Balancer Controller,
    set these annotations using your group IDs.
 
    ```yaml
@@ -43,19 +54,26 @@ which uses port `80`.
    service.beta.kubernetes.io/aws-load-balancer-manage-backend-security-group-rules: "true"
    ```
 
-   Confirm both groups are attached and the new NLB targets are healthy. Stage access in the
-   temporary group so Nimbus can create its rule on the original group when you change the origin
-   port.
-
-3. In `createCdn`, set `vpcOrigin.nlbSecurityGroupIds` to select only the original group and set
-   `vpcOrigin.httpPort` to the new port (`8081` in this example). If you set
-   `vpcOrigin.securityGroupPort` explicitly, update it to the new port or remove it so the rule uses
-   `httpPort`. Apply the change. The temporary group covers the interval between the VPC Origin
-   update and the Nimbus-managed rule. The CloudFront distribution depends on the new rule.
-4. Wait for the apply and CloudFront distribution deployment to finish. Confirm the Nimbus-managed
-   rule is present on the original group and verify traffic through CloudFront. Then remove the
-   temporary group ID from the Service annotation (or detach the group directly if you manage the
-   NLB yourself). Delete the temporary group after it detaches.
+3. Confirm the new targets are healthy and no attached group grants broader access to the port. Create a separate,
+   caller-managed VPC Origin using HTTP on the new listener port. Once it is deployed, point
+   the relevant cache behaviors in a staging distribution to it. Send an uncached request
+   through staging and verify the application receives the expected forwarded headers. See the
+   [AWS staging procedure](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html#existing-vpc-origin).
+4. Arrange a temporary handoff with the distribution owner before promotion. For example, pause
+   automatic CDN stack applies while the caller manages the association changes in CloudFront.
+   Promote the tested configuration to production and repeat for every distribution
+   using the old origin. Remove the old origin from each distribution's origin list, including
+   staging. Wait for all distribution changes to deploy and verify production traffic.
+5. To return traffic to the original Nimbus-managed origin, update it **after the last
+   association is gone**. Set `vpcOrigin.httpPort` to the new port. If you set
+   `vpcOrigin.securityGroupPort`, change it too or remove the override so the rule uses
+   `httpPort`. Coordinate the apply so traffic stays on the staged origin until the original
+   is deployed and Nimbus's new-port rule exists on the original group. Test the updated
+   origin in staging and switch production associations back. Refresh Pulumi state and confirm
+   the preview preserves the intended origin and associations before resuming routine applies.
+6. After production traffic and the permanent rule are verified, detach the temporary security
+   group (remove its ID from the Service annotation if applicable), then delete it. Retire the
+   staged VPC Origin once all its distribution associations have been removed and deployed.
 
 ## Pod disruption protection and maintenance
 

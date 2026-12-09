@@ -112,6 +112,12 @@ function withCloudFrontPort(
       string,
       unknown
     >;
+    // CloudFront connects over plain HTTP. Keep compatible entrypoint options such as middleware.
+    const rawHttp = rawCloudFront.http;
+    if (rawHttp && typeof rawHttp === "object" && "tls" in rawHttp) {
+      const { tls: _tls, ...http } = rawHttp;
+      rawCloudFront.http = http;
+    }
     const rawExpose = rawCloudFront.expose as Record<string, unknown> | undefined;
     return {
       ...resolvedPorts,

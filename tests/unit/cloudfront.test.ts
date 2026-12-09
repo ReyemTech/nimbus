@@ -2,6 +2,7 @@
 /* eslint-disable @typescript-eslint/no-extraneous-class -- Pulumi resource constructors are test doubles. */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as aws from "@pulumi/aws";
 import type * as PulumiModule from "@pulumi/pulumi";
 
 interface IConstructedResource {
@@ -36,6 +37,7 @@ const mockPulumi = vi.hoisted(() => {
   });
   return {
     output,
+    secret: (value: unknown) => ({ ...output(unwrap(value)), __mockSecret: true }),
     all: (values: ReadonlyArray<unknown>) => {
       const unwrapped = values.map(unwrap);
       return output(
@@ -46,6 +48,7 @@ const mockPulumi = vi.hoisted(() => {
 });
 
 const mockAwsState = vi.hoisted(() => ({
+  listenerProtocol: "TCP",
   alb: {
     arn: "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/private/abc",
     dnsName: "internal-traefik-123.us-east-1.elb.amazonaws.com",
@@ -126,6 +129,9 @@ vi.mock("@pulumi/pulumi", async (importOriginal) => ({
 
 vi.mock("@pulumi/aws", () => ({
   lb: {
+    getListenerOutput: vi.fn((args: { port: number }) =>
+      mockPulumi.output({ ...args, protocol: mockAwsState.listenerProtocol })
+    ),
     getLoadBalancerOutput: vi.fn(() => mockPulumi.output(mockAwsState.alb)),
   },
   ec2: {
@@ -161,15 +167,15 @@ vi.mock("@pulumi/aws", () => ({
     Function: class {
       readonly arn = "arn:aws:cloudfront::123456789012:function/prod-client-host";
 
-      constructor(name: string, args: Record<string, unknown>) {
-        cloudFrontFunctions.push({ name, args });
+      constructor(name: string, args: Record<string, unknown>, opts?: unknown) {
+        cloudFrontFunctions.push({ name, args, opts });
       }
     },
     OriginRequestPolicy: class {
       readonly id = "origin-request-policy-id";
 
-      constructor(name: string, args: Record<string, unknown>) {
-        originRequestPolicies.push({ name, args });
+      constructor(name: string, args: Record<string, unknown>, opts?: unknown) {
+        originRequestPolicies.push({ name, args, opts });
       }
     },
     Distribution: class {
@@ -191,8 +197,8 @@ vi.mock("@pulumi/aws", () => ({
     Record: class {
       readonly fqdn = "www.reyem.tech";
 
-      constructor(name: string, args: Record<string, unknown>) {
-        aliases.push({ name, args });
+      constructor(name: string, args: Record<string, unknown>, opts?: unknown) {
+        aliases.push({ name, args, opts });
       }
     },
   },
@@ -211,6 +217,8 @@ const typedNlbOrigin: NonNullable<ICdnConfig["vpcOrigin"]> = {
 void typedNlbOrigin;
 
 beforeEach(() => {
+  vi.clearAllMocks();
+  mockAwsState.listenerProtocol = "TCP";
   originRequestPolicies.length = 0;
   cloudFrontFunctions.length = 0;
   distributions.length = 0;
@@ -284,6 +292,192 @@ describe("createAwsCloudFront", () => {
     originSecretValue: "origin-secret",
     distributions: [publicDistribution],
   };
+
+  it.each([
+    [false, "658327ea-f89d-4fab-a63d-7e88639e58f6"],
+    [true, "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"],
+  ])(
+    "keeps legacy root resource names and cache defaults (private: %s)",
+    (isPrivate, cachePolicyId) => {
+      createCdn("prod", {
+        ...config,
+        vpcOrigin: isPrivate
+          ? { type: "alb-vpc", albArn: mockAwsState.alb.arn, albSecurityGroupIds: ["sg-alb-a"] }
+          : undefined,
+      });
+
+      const resources = [
+        ...originRequestPolicies,
+        ...distributions,
+        ...aliases,
+        ...vpcOrigins,
+        ...cloudFrontFunctions,
+        ...securityGroupRules,
+      ];
+      expect(resources.map(({ name }) => name)).toEqual([
+        "prod-origin-request",
+        "prod-www-reyem-tech",
+        "prod-www-reyem-tech-a",
+        "prod-www-reyem-tech-aaaa",
+        ...(isPrivate
+          ? ["prod-vpc-origin", "prod-client-host", "prod-cloudfront-origin-0-443"]
+          : []),
+      ]);
+      for (const { opts } of resources) {
+        expect(opts ?? {}).not.toHaveProperty("parent");
+        expect((opts as { provider?: unknown } | undefined)?.provider).toBeUndefined();
+      }
+      expect(distributions[0]?.args.defaultCacheBehavior).toMatchObject({ cachePolicyId });
+    }
+  );
+
+  it("applies root logical names, resource protection and providers for a private origin", () => {
+    const cloudFront = { ref: "edge" } as unknown as aws.Provider;
+    const origin = { ref: "regional" } as unknown as aws.Provider;
+    const route53 = { ref: "dns" } as unknown as aws.Provider;
+    createCdn("prod", {
+      ...config,
+      providers: { cloudFront, origin, route53 },
+      vpcOrigin: {
+        type: "alb-vpc",
+        albArn: mockAwsState.alb.arn,
+        albSecurityGroupIds: ["sg-alb-a"],
+      },
+      vpcOriginProtect: true,
+      resourceNames: {
+        vpcOrigin: "adopt-origin",
+        originRequestPolicy: "adopt-policy",
+        clientHostFunction: "adopt-host-function",
+      },
+      distributions: [
+        {
+          ...publicDistribution,
+          protect: true,
+          resourceNames: {
+            distribution: "adopt-distribution",
+            dnsRecords: { "www.reyem.tech": { a: "adopt-a", aaaa: "adopt-aaaa" } },
+          },
+        },
+      ],
+    });
+
+    const expectedResources = [
+      [vpcOrigins[0], "adopt-origin", cloudFront],
+      [originRequestPolicies[0], "adopt-policy", cloudFront],
+      [cloudFrontFunctions[0], "adopt-host-function", cloudFront],
+      [distributions[0], "adopt-distribution", cloudFront],
+      [securityGroupRules[0], "prod-cloudfront-origin-0-443", origin],
+      [aliases[0], "adopt-a", route53],
+      [aliases[1], "adopt-aaaa", route53],
+    ] as const;
+    for (const [resource, name, provider] of expectedResources) {
+      expect(resource).toMatchObject({ name, opts: { provider } });
+      expect(resource?.opts).not.toHaveProperty("parent");
+    }
+    expect(vpcOrigins[0]?.opts).toMatchObject({ protect: true });
+    expect(distributions[0]?.opts).toMatchObject({ protect: true });
+    for (const lookup of [
+      aws.lb.getLoadBalancerOutput,
+      aws.ec2.getSubnetOutput,
+      aws.ec2.getRouteTablesOutput,
+      aws.ec2.getRouteTableOutput,
+      aws.ec2.getInternetGatewayOutput,
+      aws.ec2.getSecurityGroupsOutput,
+    ]) {
+      expect(lookup).toHaveBeenCalled();
+      for (const [, opts] of vi.mocked(lookup).mock.calls) {
+        expect(opts?.provider).toBe(origin);
+      }
+    }
+  });
+
+  it.each(["TCP", "TLS", "UDP"])(
+    "validates an explicit-provider NLB's %s listener through Pulumi",
+    (protocol) => {
+      mockAwsState.alb.arn = nlbArn;
+      mockAwsState.alb.loadBalancerType = "network";
+      mockAwsState.alb.securityGroups = ["sg-nlb"];
+      mockAwsState.listenerProtocol = protocol;
+      const origin = { ref: "regional" } as unknown as aws.Provider;
+      const create = () =>
+        createCdn("prod", {
+          ...makeNlbConfig({ httpPort: 8080 }),
+          providers: { origin },
+        });
+
+      if (protocol === "TCP") {
+        create();
+        expect(vpcOrigins[0]?.args.vpcOriginEndpointConfig).toMatchObject({
+          arn: { value: nlbArn },
+        });
+      } else {
+        expect(create).toThrow(/must have a TCP listener on HTTP port 8080/);
+      }
+      expect(aws.lb.getListenerOutput).toHaveBeenCalledExactlyOnceWith(
+        { loadBalancerArn: nlbArn, port: 8080, region: "us-east-1" },
+        { provider: origin }
+      );
+      expect(mockElbv2State.requests).toEqual([]);
+    }
+  );
+
+  it("permits a private origin without origin authentication", () => {
+    createCdn("prod", {
+      ...config,
+      originSecretHeader: undefined,
+      originSecretValue: undefined,
+      vpcOrigin: {
+        type: "alb-vpc",
+        albArn: mockAwsState.alb.arn,
+        albSecurityGroupIds: ["sg-alb-a"],
+      },
+    });
+    expect(distributions[0]?.args.origins).toMatchObject([{ customHeaders: [] }]);
+  });
+
+  it("sets the explicit origin auth header with a secret Pulumi input", () => {
+    const value = mockPulumi.output("origin-secret") as unknown as PulumiModule.Output<string>;
+    createCdn("prod", {
+      ...config,
+      originSecretHeader: undefined,
+      originSecretValue: undefined,
+      originAuth: { headerName: "X-Origin-Auth", value },
+    });
+    expect(distributions[0]?.args.origins).toMatchObject([
+      {
+        customHeaders: [
+          { name: "X-Origin-Auth", value: { value: "origin-secret", __mockSecret: true } },
+          { name: "X-Reyem-Client-Host", value: "www.reyem.tech" },
+        ],
+      },
+    ]);
+  });
+
+  it.each([
+    [{ originSecretHeader: undefined, originSecretValue: undefined }, /originAuth/],
+    [{ originSecretValue: undefined }, /supplied together/],
+    [{ originAuth: { headerName: "X-Origin-Auth", value: "other-secret" } }, /mutually exclusive/],
+  ])("rejects invalid public origin authentication", (overrides, error) => {
+    expect(() => createCdn("prod", { ...config, ...overrides })).toThrow(error);
+    expect(distributions).toHaveLength(0);
+  });
+
+  it.each([true, false])("requires exactly one certificate mode (both supplied: %s)", (both) => {
+    expect(() =>
+      createCdn("prod", {
+        ...config,
+        distributions: [
+          {
+            ...publicDistribution,
+            ...(both
+              ? { managedCertificate: { validationZones: { "www.reyem.tech": "main" } } }
+              : { certificateArn: undefined }),
+          },
+        ],
+      })
+    ).toThrow(/exactly one of certificateArn and managedCertificate/);
+    expect(distributions).toHaveLength(0);
+  });
 
   it("requires either a public domain origin or shared VPC origin", () => {
     const privateOriginConfig = {

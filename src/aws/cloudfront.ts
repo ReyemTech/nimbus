@@ -108,29 +108,55 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
   const clientHostHeader = config.clientHostHeader ?? DEFAULT_CLIENT_HOST_HEADER;
 
   validateConfig(config, clientHostHeader);
+  const originAuthHeader = resolveOriginAuthHeader(config);
+  const { hostedZoneId } = config;
+  if (hostedZoneId === undefined) {
+    throw new ConfigError(
+      "CloudFront aliases require hostedZoneId",
+      "CONFIG_MISSING",
+      "hostedZoneId"
+    );
+  }
+  if (config.distributions.some(({ managedCertificate }) => managedCertificate !== undefined)) {
+    throw new ConfigError(
+      "CloudFront requires an existing ACM certificate ARN",
+      "CONFIG_MISSING",
+      "certificateArn"
+    );
+  }
 
-  const vpcOrigin = config.vpcOrigin ? createVpcOrigin(name, config.vpcOrigin) : undefined;
+  const cloudFrontProvider = config.providers?.cloudFront;
+  const cloudFrontOptions = cloudFrontProvider ? { provider: cloudFrontProvider } : undefined;
+  const vpcOrigin = config.vpcOrigin ? createVpcOrigin(name, config.vpcOrigin, config) : undefined;
   const privateClientHostFunction = vpcOrigin
-    ? new aws.cloudfront.Function(`${name}-client-host`, {
-        name: `${name}-client-host`,
-        runtime: "cloudfront-js-2.0",
-        publish: true,
-        comment: "Bind the trusted client-host header to the viewer Host",
-        code: `function handler(event) {\n  var request = event.request;\n  request.headers[${JSON.stringify(clientHostHeader.toLowerCase())}] = { value: request.headers.host.value };\n  return request;\n}`,
-      })
+    ? new aws.cloudfront.Function(
+        config.resourceNames?.clientHostFunction ?? `${name}-client-host`,
+        {
+          name: `${name}-client-host`,
+          runtime: "cloudfront-js-2.0",
+          publish: true,
+          comment: "Bind the trusted client-host header to the viewer Host",
+          code: `function handler(event) {\n  var request = event.request;\n  request.headers[${JSON.stringify(clientHostHeader.toLowerCase())}] = { value: request.headers.host.value };\n  return request;\n}`,
+        },
+        cloudFrontOptions
+      )
     : undefined;
   const privateClientHostFunctionAssociations = privateClientHostFunction
     ? [{ eventType: "viewer-request", functionArn: privateClientHostFunction.arn }]
     : undefined;
 
-  const originRequestPolicy = new aws.cloudfront.OriginRequestPolicy(`${name}-origin-request`, {
-    cookiesConfig: { cookieBehavior: "all" },
-    headersConfig: {
-      headerBehavior: vpcOrigin ? "allViewer" : "allExcept",
-      headers: vpcOrigin ? undefined : { items: ["Host"] },
+  const originRequestPolicy = new aws.cloudfront.OriginRequestPolicy(
+    config.resourceNames?.originRequestPolicy ?? `${name}-origin-request`,
+    {
+      cookiesConfig: { cookieBehavior: "all" },
+      headersConfig: {
+        headerBehavior: vpcOrigin ? "allViewer" : "allExcept",
+        headers: vpcOrigin ? undefined : { items: ["Host"] },
+      },
+      queryStringsConfig: { queryStringBehavior: "all" },
     },
-    queryStringsConfig: { queryStringBehavior: "all" },
-  });
+    cloudFrontOptions
+  );
 
   const createdDistributions = config.distributions.map((distribution) => {
     const resourceName = `${name}-${toResourceName(distribution.hostname)}`;
@@ -152,8 +178,13 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
         "originDomainName"
       );
     }
+    const customHeaders = originAuthHeader ? [originAuthHeader] : [];
+    if (!vpcOrigin) {
+      customHeaders.push({ name: clientHostHeader, value: distribution.hostname });
+    }
+
     const resource = new aws.cloudfront.Distribution(
-      resourceName,
+      distribution.resourceNames?.distribution ?? resourceName,
       {
         aliases,
         enabled: true,
@@ -162,12 +193,7 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
           {
             domainName,
             originId,
-            customHeaders: vpcOrigin
-              ? [{ name: config.originSecretHeader, value: config.originSecretValue }]
-              : [
-                  { name: config.originSecretHeader, value: config.originSecretValue },
-                  { name: clientHostHeader, value: distribution.hostname },
-                ],
+            customHeaders,
             ...(vpcOrigin
               ? { vpcOriginConfig: { vpcOriginId: vpcOrigin.resource.id } }
               : {
@@ -209,7 +235,11 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
         },
         tags: { ...(config.tags ?? {}), Name: resourceName },
       },
-      vpcOrigin ? { dependsOn: [vpcOrigin.resource, ...vpcOrigin.securityGroupRules] } : undefined
+      {
+        ...cloudFrontOptions,
+        protect: distribution.protect,
+        dependsOn: vpcOrigin ? [vpcOrigin.resource, ...vpcOrigin.securityGroupRules] : undefined,
+      }
     );
 
     return [aliases, resource.domainName] as const;
@@ -233,19 +263,22 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
 
       return [distribution.hostname, ...(distribution.aliases ?? [])].map((hostname) => {
         const aliasResourceName = `${name}-${toResourceName(hostname)}`;
+        const recordNames = distribution.resourceNames?.dnsRecords?.[hostname];
         const a = createAliasRecord(
-          `${aliasResourceName}-a`,
+          recordNames?.a ?? `${aliasResourceName}-a`,
           hostname,
           "A",
-          config.hostedZoneId,
-          cloudFrontDistribution
+          hostedZoneId,
+          cloudFrontDistribution,
+          config.providers?.route53
         );
         const aaaa = createAliasRecord(
-          `${aliasResourceName}-aaaa`,
+          recordNames?.aaaa ?? `${aliasResourceName}-aaaa`,
           hostname,
           "AAAA",
-          config.hostedZoneId,
-          cloudFrontDistribution
+          hostedZoneId,
+          cloudFrontDistribution,
+          config.providers?.route53
         );
         return [hostname, { a: a.fqdn, aaaa: aaaa.fqdn }];
       });
@@ -263,7 +296,8 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
 
 function createVpcOrigin(
   name: string,
-  config: NonNullable<ICdnConfig["vpcOrigin"]>
+  config: NonNullable<ICdnConfig["vpcOrigin"]>,
+  options: Pick<ICdnConfig, "providers" | "resourceNames" | "vpcOriginProtect">
 ): IVpcOriginResources {
   const isNlb = config.type === "nlb-vpc";
   const loadBalancerArn = isNlb ? config.nlbArn : config.albArn;
@@ -275,21 +309,29 @@ function createVpcOrigin(
   const configuredSecurityGroupInput = isNlb
     ? config.nlbSecurityGroupIds
     : config.albSecurityGroupIds;
-  const loadBalancer = aws.lb.getLoadBalancerOutput({ arn: loadBalancerArn });
+  const originProvider = options.providers?.origin;
+  const originLookupOptions = originProvider ? { provider: originProvider } : undefined;
+  const loadBalancer = aws.lb.getLoadBalancerOutput({ arn: loadBalancerArn }, originLookupOptions);
+  const httpPort = config.httpPort ?? 80;
   const subnets = loadBalancer.apply((metadata) =>
     pulumi.all(
-      metadata.subnets.map((id) => aws.ec2.getSubnetOutput({ id, region: metadata.region }))
+      metadata.subnets.map((id) =>
+        aws.ec2.getSubnetOutput({ id, region: metadata.region }, originLookupOptions)
+      )
     )
   );
   const routeTables = pulumi.all([loadBalancer, subnets]).apply(([metadata, subnetResults]) =>
     pulumi.all(
       subnetResults.map((subnet) =>
         aws.ec2
-          .getRouteTablesOutput({
-            filters: [{ name: "association.subnet-id", values: [subnet.id] }],
-            vpcId: metadata.vpcId,
-            region: metadata.region,
-          })
+          .getRouteTablesOutput(
+            {
+              filters: [{ name: "association.subnet-id", values: [subnet.id] }],
+              vpcId: metadata.vpcId,
+              region: metadata.region,
+            },
+            originLookupOptions
+          )
           .apply(({ ids }) => {
             if (ids.length > 1) {
               throw new ConfigError(
@@ -300,24 +342,30 @@ function createVpcOrigin(
             }
             const explicitRouteTableId = ids[0];
             return explicitRouteTableId
-              ? aws.ec2.getRouteTableOutput({
-                  routeTableId: explicitRouteTableId,
-                  region: metadata.region,
-                })
-              : aws.ec2.getRouteTableOutput({
-                  filters: [{ name: "association.main", values: ["true"] }],
-                  vpcId: metadata.vpcId,
-                  region: metadata.region,
-                });
+              ? aws.ec2.getRouteTableOutput(
+                  { routeTableId: explicitRouteTableId, region: metadata.region },
+                  originLookupOptions
+                )
+              : aws.ec2.getRouteTableOutput(
+                  {
+                    filters: [{ name: "association.main", values: ["true"] }],
+                    vpcId: metadata.vpcId,
+                    region: metadata.region,
+                  },
+                  originLookupOptions
+                );
           })
       )
     )
   );
   const internetGateway = loadBalancer.apply((metadata) =>
-    aws.ec2.getInternetGatewayOutput({
-      filters: [{ name: "attachment.vpc-id", values: [metadata.vpcId] }],
-      region: metadata.region,
-    })
+    aws.ec2.getInternetGatewayOutput(
+      {
+        filters: [{ name: "attachment.vpc-id", values: [metadata.vpcId] }],
+        region: metadata.region,
+      },
+      originLookupOptions
+    )
   );
   const configuredSecurityGroupIds = pulumi.all<pulumi.Input<string>>([
     ...(configuredSecurityGroupInput ?? []),
@@ -350,10 +398,22 @@ function createVpcOrigin(
     ? pulumi
         .all([
           baseValidation,
-          loadBalancer.apply((metadata) => getNlbListeners(metadata.region, metadata.arn)),
+          loadBalancer.apply(({ region, arn }) =>
+            originProvider
+              ? aws.lb
+                  .getListenerOutput(
+                    { loadBalancerArn: arn, port: httpPort, region },
+                    originLookupOptions
+                  )
+                  .apply((listener) => [listener])
+              : getNlbListeners(region, arn)
+          ),
         ])
         .apply(([validated, listeners]) => {
-          const tlsListener = listeners.find(({ protocol }) => protocol.toUpperCase() === "TLS");
+          // CloudFront validates all listeners at creation when the origin uses an explicit provider.
+          const tlsListener = originProvider
+            ? undefined
+            : listeners.find(({ protocol }) => protocol.toUpperCase() === "TLS");
           if (tlsListener) {
             throw new ConfigError(
               `CloudFront VPC Origin NLB "${validated.arn}" cannot have a TLS listener (port ${tlsListener.port})`,
@@ -361,7 +421,6 @@ function createVpcOrigin(
               arnConfigKey
             );
           }
-          const httpPort = config.httpPort ?? 80;
           const tcpListener = listeners.find(
             ({ protocol, port }) => protocol.toUpperCase() === "TCP" && port === httpPort
           );
@@ -377,18 +436,21 @@ function createVpcOrigin(
     : baseValidation;
 
   const originProtocolPolicy = config.originProtocolPolicy ?? (isNlb ? "http-only" : "https-only");
-  const httpPort = config.httpPort ?? 80;
   const httpsPort = config.type === "alb-vpc" ? (config.httpsPort ?? 443) : 443;
-  const resource = new aws.cloudfront.VpcOrigin(`${name}-vpc-origin`, {
-    vpcOriginEndpointConfig: {
-      name: `${name}-vpc-origin`.slice(0, 64),
-      arn: validation.apply(({ arn }) => arn),
-      httpPort,
-      httpsPort,
-      originProtocolPolicy,
-      originSslProtocols: { items: ["TLSv1.2"], quantity: 1 },
+  const resource = new aws.cloudfront.VpcOrigin(
+    options.resourceNames?.vpcOrigin ?? `${name}-vpc-origin`,
+    {
+      vpcOriginEndpointConfig: {
+        name: `${name}-vpc-origin`.slice(0, 64),
+        arn: validation.apply(({ arn }) => arn),
+        httpPort,
+        httpsPort,
+        originProtocolPolicy,
+        originSslProtocols: { items: ["TLSv1.2"], quantity: 1 },
+      },
     },
-  });
+    { provider: options.providers?.cloudFront, protect: options.vpcOriginProtect }
+  );
 
   const managedSecurityGroupIds = aws.ec2
     .getSecurityGroupsOutput(
@@ -399,7 +461,7 @@ function createVpcOrigin(
         ],
         region: loadBalancer.apply((metadata) => metadata.region),
       },
-      { dependsOn: [resource] }
+      { ...originLookupOptions, dependsOn: [resource] }
     )
     .apply(({ ids }) => ids)
     .apply((ids) => {
@@ -465,7 +527,7 @@ function createVpcOrigin(
             sourceSecurityGroupId: managedSecurityGroupIds,
             description: `Allow CloudFront VPC Origin traffic to the private ${resourceLabel}`,
           },
-          { dependsOn: [resource] }
+          { ...originLookupOptions, dependsOn: [resource] }
         )
     )
   );
@@ -592,20 +654,61 @@ function createAliasRecord(
   hostname: string,
   type: "A" | "AAAA",
   zoneId: pulumi.Input<string>,
-  distributionDomainName: pulumi.Input<string>
+  distributionDomainName: pulumi.Input<string>,
+  provider?: aws.Provider
 ): aws.route53.Record {
-  return new aws.route53.Record(resourceName, {
-    zoneId,
-    name: hostname,
-    type,
-    aliases: [
-      {
-        name: distributionDomainName,
-        zoneId: "Z2FDTNDATAQYW2",
-        evaluateTargetHealth: false,
-      },
-    ],
-  });
+  return new aws.route53.Record(
+    resourceName,
+    {
+      zoneId,
+      name: hostname,
+      type,
+      aliases: [
+        {
+          name: distributionDomainName,
+          zoneId: "Z2FDTNDATAQYW2",
+          evaluateTargetHealth: false,
+        },
+      ],
+    },
+    provider ? { provider } : undefined
+  );
+}
+
+function resolveOriginAuthHeader(
+  config: ICdnConfig
+): { name: string; value: pulumi.Input<string> } | undefined {
+  const { originAuth, originSecretHeader, originSecretValue } = config;
+  if (originAuth) {
+    if (originSecretHeader !== undefined || originSecretValue !== undefined) {
+      throw new ConfigError(
+        "originAuth and the legacy origin secret fields are mutually exclusive",
+        "CONFIG_INVALID",
+        "originAuth"
+      );
+    }
+    validateCustomHeader(originAuth.headerName, "originAuth.headerName");
+    return { name: originAuth.headerName, value: pulumi.secret(originAuth.value) };
+  }
+  if (originSecretHeader !== undefined && originSecretValue !== undefined) {
+    validateCustomHeader(originSecretHeader, "originSecretHeader");
+    return { name: originSecretHeader, value: originSecretValue };
+  }
+  if (originSecretHeader !== undefined || originSecretValue !== undefined) {
+    throw new ConfigError(
+      "originSecretHeader and originSecretValue must be supplied together",
+      "CONFIG_INVALID",
+      "originSecretHeader"
+    );
+  }
+  if (!config.vpcOrigin) {
+    throw new ConfigError(
+      "A public CloudFront origin requires originAuth or the legacy origin secret fields",
+      "CONFIG_MISSING",
+      "originAuth"
+    );
+  }
+  return undefined;
 }
 
 function validateConfig(config: ICdnConfig, clientHostHeader: string): void {
@@ -613,7 +716,6 @@ function validateConfig(config: ICdnConfig, clientHostHeader: string): void {
     throw new ConfigError("At least one CloudFront distribution is required", "CONFIG_MISSING");
   }
 
-  validateCustomHeader(config.originSecretHeader, "originSecretHeader");
   validateCustomHeader(clientHostHeader, "clientHostHeader");
   if (config.vpcOrigin) {
     const portOptions: ReadonlyArray<readonly [string, number | undefined]> =
@@ -671,6 +773,16 @@ function validateConfig(config: ICdnConfig, clientHostHeader: string): void {
 
   const hostnames = new Set<string>();
   for (const distribution of config.distributions) {
+    if (
+      (distribution.certificateArn === undefined) ===
+      (distribution.managedCertificate === undefined)
+    ) {
+      throw new ConfigError(
+        `Distribution "${distribution.hostname}" requires exactly one of certificateArn and managedCertificate`,
+        "CONFIG_INVALID",
+        "distributions"
+      );
+    }
     const aliases = [distribution.hostname, ...(distribution.aliases ?? [])];
     for (const alias of aliases) {
       const hostname = alias.toLowerCase();

@@ -24,23 +24,38 @@ const platform = createPlatformStack("platform", {
 });
 ```
 
-Leave `traefik.cloudFront` unset to keep your current setup. To upgrade an existing CloudFront
-distribution:
+Leave `traefik.cloudFront` unset to keep your current setup. To move an existing distribution
+managed by Nimbus `createCdn` to the dedicated port, start from the
+[private NLB VPC Origin example](examples/aws.md#shared-private-traefik-nlb-with-http-vpc-origin),
+which uses port `80`.
 
 1. Deploy the Traefik entrypoint and expose the matching Kubernetes Service port. For each route
-   with explicit `entryPoints`, add `cloudfront` alongside the entrypoints it already uses.
-2. Add an NLB TCP listener on that port and point it at the Traefik `cloudfront` port. Allow TCP
-   ingress on the new listener port only from the `CloudFront-VPCOrigins-Service-SG` security group.
-   Check the NLB targets are healthy before moving traffic.
-3. Move CloudFront traffic to the matching VPC Origin HTTP port. With Nimbus `createCdn`, set
-   `vpcOrigin.httpPort` to `8081` (or the custom port selected for Traefik and the listener). The
-   CloudFront deployment waits for the ingress rule when `createCdn` manages the VPC Origin.
+   with explicit `entryPoints`, add `cloudfront` alongside the entrypoints it already uses. Add
+   a TCP listener on the new port and keep the existing listener during the cutover. If you manage
+   the Traefik Service yourself, add a matching Service port with `targetPort: cloudfront`.
+2. Keep the original NLB security group attached. Create a temporary security group in the same
+   VPC that allows inbound TCP on the new port only from `CloudFront-VPCOrigins-Service-SG`.
+   Attach the temporary group to the NLB. For a Service managed by the AWS Load Balancer Controller,
+   set these annotations using your group IDs.
 
-For the NLB Service and CDN configuration, see the
-[private NLB VPC Origin example](examples/aws.md#shared-private-traefik-nlb-with-http-vpc-origin).
-That example uses port `80`. Set the Service port, NLB listener, and VPC Origin HTTP port to your
-`traefik.cloudFront.port` value, and use `cloudfront` as the Service `targetPort` if you manage
-the Service yourself.
+   ```yaml
+   service.beta.kubernetes.io/aws-load-balancer-security-groups: "sg-original,sg-temporary"
+   service.beta.kubernetes.io/aws-load-balancer-manage-backend-security-group-rules: "true"
+   ```
+
+   Confirm both groups are attached and the new NLB targets are healthy. Stage access in the
+   temporary group so Nimbus can create its rule on the original group when you change the origin
+   port.
+
+3. In `createCdn`, set `vpcOrigin.nlbSecurityGroupIds` to select only the original group and set
+   `vpcOrigin.httpPort` to the new port (`8081` in this example). If you set
+   `vpcOrigin.securityGroupPort` explicitly, update it to the new port or remove it so the rule uses
+   `httpPort`. Apply the change. The temporary group covers the interval between the VPC Origin
+   update and the Nimbus-managed rule. The CloudFront distribution depends on the new rule.
+4. Wait for the apply and CloudFront distribution deployment to finish. Confirm the Nimbus-managed
+   rule is present on the original group and verify traffic through CloudFront. Then remove the
+   temporary group ID from the Service annotation (or detach the group directly if you manage the
+   NLB yourself). Delete the temporary group after it detaches.
 
 ## Pod disruption protection and maintenance
 

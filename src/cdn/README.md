@@ -168,21 +168,34 @@ VPC Origin association, DNS record names and targets, and protection flags. Use
 rename resources as part of adoption. Keep each attached VPC Origin and its topology; do not
 consolidate origins while adopting distributions.
 
+Different configured hostnames that normalize to the same derived Pulumi resource-name slug
+are rejected during validation before resource registration. Choose non-colliding hostnames or
+review the hostname set before deployment.
+
+Nimbus preserves its existing derived-name defaults when these fields are omitted. For adoption,
+pass the prior physical endpoint name and origin ID when they differ from those defaults. The
+Pulumi logical name `resourceNames.vpcOrigin` controls the stack-root URN. The CloudFront VPC
+Origin physical name is `vpcOrigin.endpointName`; the CloudFront origin ID referenced by the
+distribution and its behaviors is `distributions[].originId`. These identify different resources
+and must be matched independently. `tags` also applies to the managed VPC Origin.
+
 ### Match existing logical names
 
 `resourceNames` maps directly to the name overrides in the API. For the legacy
 `deployPublicCloudFront` helper with `prefix = "signudoc"`, preserve the following Pulumi names
 when those resources are present in the consumer stack:
 
-| Existing helper resource name                | Nimbus override                                                                  |
-| -------------------------------------------- | -------------------------------------------------------------------------------- |
-| `signudoc-cloudfront-vpc-origin`             | `ICdnConfig.resourceNames.vpcOrigin`                                             |
-| `signudoc-cloudfront-origin-request`         | `ICdnConfig.resourceNames.originRequestPolicy`                                   |
-| `signudoc-cloudfront-certificate`            | `IEdgeDistributionConfig.resourceNames.managedCertificate`                       |
-| `signudoc-cloudfront-certificate-validation` | `IEdgeDistributionConfig.resourceNames.certificateValidation`                    |
-| `signudoc-cloudfront-certificate-dns`        | `IEdgeDistributionConfig.resourceNames.certificateValidationRecords[certDomain]` |
-| `signudoc-cloudfront-distribution`           | `IEdgeDistributionConfig.resourceNames.distribution`                             |
-| `signudoc-cloudfront-production-dns`         | `IEdgeDistributionConfig.resourceNames.dnsRecords[host].a`                       |
+| Existing helper resource name                                   | Nimbus override                                                                  |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `signudoc-cloudfront-vpc-origin` (Pulumi logical name)          | `ICdnConfig.resourceNames.vpcOrigin`                                             |
+| `${clusterName}-signudoc-vpc-origin` (CloudFront endpoint name) | `ICdnConfig.vpcOrigin.endpointName`                                              |
+| `signudoc-cac-1-traefik-origin` (CloudFront origin ID)          | `IEdgeDistributionConfig.originId`                                               |
+| `signudoc-cloudfront-origin-request`                            | `ICdnConfig.resourceNames.originRequestPolicy`                                   |
+| `signudoc-cloudfront-certificate`                               | `IEdgeDistributionConfig.resourceNames.managedCertificate`                       |
+| `signudoc-cloudfront-certificate-validation`                    | `IEdgeDistributionConfig.resourceNames.certificateValidation`                    |
+| `signudoc-cloudfront-certificate-dns`                           | `IEdgeDistributionConfig.resourceNames.certificateValidationRecords[certDomain]` |
+| `signudoc-cloudfront-distribution`                              | `IEdgeDistributionConfig.resourceNames.distribution`                             |
+| `signudoc-cloudfront-production-dns`                            | `IEdgeDistributionConfig.resourceNames.dnsRecords[host].a`                       |
 
 The DNS helper above creates an A record only. Configure only its `a` override; the AAAA record
 remains unpublished and caller-owned. Do not invent an existing AAAA name or create an AAAA
@@ -201,9 +214,19 @@ Use these nested maps in the matching configuration fields. `<certDomain>` and `
 stand for the exact certificate domain and hostname keys, not literal key names:
 
 ```typescript
+const clusterName = config.require("clusterName");
+
 const signudocResourceNames = {
   vpcOrigin: "signudoc-cloudfront-vpc-origin",
   originRequestPolicy: "signudoc-cloudfront-origin-request",
+};
+
+const signudocVpcOrigin = {
+  type: "nlb-vpc" as const,
+  endpointName: `${clusterName}-signudoc-vpc-origin`,
+  nlbArn: platform.requireOutput("traefikNlbArn"),
+  nlbSecurityGroupIds: [platform.requireOutput("traefikNlbSecurityGroupId")],
+  httpPort: 80,
 };
 
 const signudocDistributionResourceNames = {
@@ -229,6 +252,11 @@ const reyemtechDistributionResourceNames = {
       aaaa: "reyemtech-lp-reyem-tech-aaaa",
     },
   },
+};
+
+const signudocDistributionConfig = {
+  originId: "signudoc-cac-1-traefik-origin",
+  resourceNames: signudocDistributionResourceNames,
 };
 ```
 

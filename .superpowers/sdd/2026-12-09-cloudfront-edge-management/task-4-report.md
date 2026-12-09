@@ -7,6 +7,7 @@
 - Updated `docs/examples.md` to point readers to CloudFront certificate, cache, and adoption examples.
 - Follow-up: added a public custom-origin example and concrete Pulumi logical-name mappings for signudoc and imported ReyemTech DNS adoption, including the A-only signudoc behavior.
 - Confirmed the API supports partial address-family name overrides, so A-only adoption does not require an invented AAAA name.
+- Follow-up: documented the distinct Pulumi VPC Origin logical name, CloudFront endpoint name, and distribution origin ID; added the current CAC-1 signudoc endpoint/origin values and slug-collision/tag notes.
 
 ## API checks
 

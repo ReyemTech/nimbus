@@ -156,6 +156,8 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
     };
   });
 
+  validateCertificateRecordOwnership(distributionPlans);
+
   const cloudFrontProvider = config.providers?.cloudFront;
   const cloudFrontOptions = cloudFrontProvider ? { provider: cloudFrontProvider } : undefined;
   const vpcOrigin = config.vpcOrigin ? createVpcOrigin(name, config.vpcOrigin, config) : undefined;
@@ -436,6 +438,30 @@ function planViewerCertificate(
   };
 }
 
+function validateCertificateRecordOwnership(
+  plans: ReadonlyArray<{
+    readonly distribution: IEdgeDistributionConfig;
+    readonly certificate: ViewerCertificatePlan;
+  }>
+): void {
+  const validationOwners = new Map<string, string>();
+  for (const { distribution, certificate } of plans) {
+    if ("arn" in certificate) continue;
+
+    for (const domain of certificate.validationRecords.keys()) {
+      const owner = validationOwners.get(domain);
+      if (owner !== undefined) {
+        throw new ConfigError(
+          `ACM validation record for "${domain}" is claimed by "${owner}" and "${distribution.hostname}". Reuse an existing certificateArn for overlapping domains.`,
+          "CONFIG_INVALID",
+          "managedCertificate.validationZones"
+        );
+      }
+      validationOwners.set(domain, distribution.hostname);
+    }
+  }
+}
+
 function createViewerCertificate(
   resourceName: string,
   distribution: IEdgeDistributionConfig,
@@ -506,7 +532,7 @@ function createViewerCertificate(
 }
 
 function validationRecordDomain(domain: string): string {
-  return domain.replace(/^\*\./, "");
+  return domain.replace(/^\*\./, "").toLowerCase();
 }
 
 function planAliasRecords(
@@ -1145,6 +1171,17 @@ function validateConfig(config: ICdnConfig, clientHostHeader: string): void {
         );
       }
       hostnames.add(hostname);
+    }
+
+    const unknownDnsHostname = Object.keys(distribution.dns?.records ?? {}).find(
+      (hostname) => !aliases.includes(hostname)
+    );
+    if (unknownDnsHostname !== undefined) {
+      throw new ConfigError(
+        `DNS override "${unknownDnsHostname}" must name a hostname or alias of "${distribution.hostname}"`,
+        "CONFIG_INVALID",
+        `distributions.${distribution.hostname}.dns.records`
+      );
     }
 
     validateCachedMethods(

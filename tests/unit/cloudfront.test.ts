@@ -1318,6 +1318,37 @@ describe("createAwsCloudFront", () => {
     }
   });
 
+  it.each(["*.reyem.tech", "*.REYEM.TECH"])(
+    "rejects two managed certificates claiming the same ACM validation record for %s",
+    (secondWildcard) => {
+      const zoneKey = "main";
+      const domains = [
+        { hostname: "www.reyem.tech", wildcard: "*.reyem.tech" },
+        { hostname: "app.reyem.tech", wildcard: secondWildcard },
+      ];
+      expect(() =>
+        createCdn("prod", {
+          ...config,
+          route53Zones: { [zoneKey]: { hostedZoneId: "ZMAIN" } },
+          distributions: domains.map(({ hostname, wildcard }) => ({
+            ...publicDistribution,
+            hostname,
+            certificateArn: undefined,
+            managedCertificate: {
+              subjectAlternativeNames: [wildcard],
+              validationZones: { [hostname]: zoneKey, [wildcard]: zoneKey },
+            },
+          })),
+        })
+      ).toThrow(/reyem\.tech.*www\.reyem\.tech.*app\.reyem\.tech/);
+
+      expect(certificates).toHaveLength(0);
+      expect(validationRecords).toHaveLength(0);
+      expect(distributions).toHaveLength(0);
+      expect(originRequestPolicies).toHaveLength(0);
+    }
+  );
+
   it("honors explicit certificate names and creates one CNAME for a wildcard and its base domain", () => {
     const cdn = createCdn("prod", {
       ...config,
@@ -1477,6 +1508,25 @@ describe("createAwsCloudFront", () => {
     expect(cdn.nativeDnsRecords?.["alias.example.net"]?.aaaa).toMatchObject({
       fqdn: "alias.example.net",
     });
+  });
+
+  it("rejects a misspelled hostname override before creating any resources", () => {
+    expect(() =>
+      createCdn("prod", {
+        ...config,
+        distributions: [
+          {
+            ...publicDistribution,
+            aliases: ["app.reyem.tech"],
+            dns: { records: { "ap.reyem.tech": { publish: false } } },
+          },
+        ],
+      })
+    ).toThrow(/ap\.reyem\.tech.*hostname or alias/);
+
+    expect(aliases).toHaveLength(0);
+    expect(distributions).toHaveLength(0);
+    expect(originRequestPolicies).toHaveLength(0);
   });
 
   it("opts an individual alias into publication when the distribution defaults to disabled", () => {

@@ -85,6 +85,38 @@ must be included in allowed methods. Nimbus's legacy method defaults and `redire
 viewer protocol are retained when omitted. A caller-supplied policy ID is opaque to Nimbus; for a private origin it
 must preserve viewer Host, and when viewer IP is enabled it must forward that configured header.
 
+### Public custom origin
+
+For a public custom origin, set `originDomainName` and use a disabled cache policy for dynamic
+routes. The legacy public-origin default remains `CachingOptimized` when `cachePolicyId` is
+omitted; leave it omitted only when the content is verified cache-safe. Dynamic, authenticated,
+and personalized content should explicitly use `CachingDisabled`.
+
+```typescript
+createCdn("public-app", {
+  cloud: "aws",
+  originAuth: {
+    headerName: "X-Edge-Origin-Secret",
+    value: config.requireSecret("originSecret"),
+  },
+  distributions: [
+    {
+      hostname: "app.example.com",
+      originDomainName: config.require("originDomainName"),
+      certificateArn: config.require("cloudFrontCertificateArn"),
+      dns: { publish: false },
+      cachePolicyId: "4135ea2d-6df8-44a3-9df3-4b5a84be39ad", // CachingDisabled
+      orderedCacheBehaviors: [
+        {
+          pathPattern: "/api/*",
+          cachePolicyId: "4135ea2d-6df8-44a3-9df3-4b5a84be39ad", // CachingDisabled
+        },
+      ],
+    },
+  ],
+});
+```
+
 ## Optional viewer IP header
 
 Set `viewerIpHeader: "X-App-Viewer-IP"` on a distribution to enable a viewer-request CloudFront
@@ -135,6 +167,77 @@ VPC Origin association, DNS record names and targets, and protection flags. Use
 `resourceNames` only when needed to match the actual existing logical names in state; do not
 rename resources as part of adoption. Keep each attached VPC Origin and its topology; do not
 consolidate origins while adopting distributions.
+
+### Match existing logical names
+
+`resourceNames` maps directly to the name overrides in the API. For the legacy
+`deployPublicCloudFront` helper with `prefix = "signudoc"`, preserve the following Pulumi names
+when those resources are present in the consumer stack:
+
+| Existing helper resource name                | Nimbus override                                                                  |
+| -------------------------------------------- | -------------------------------------------------------------------------------- |
+| `signudoc-cloudfront-vpc-origin`             | `ICdnConfig.resourceNames.vpcOrigin`                                             |
+| `signudoc-cloudfront-origin-request`         | `ICdnConfig.resourceNames.originRequestPolicy`                                   |
+| `signudoc-cloudfront-certificate`            | `IEdgeDistributionConfig.resourceNames.managedCertificate`                       |
+| `signudoc-cloudfront-certificate-validation` | `IEdgeDistributionConfig.resourceNames.certificateValidation`                    |
+| `signudoc-cloudfront-certificate-dns`        | `IEdgeDistributionConfig.resourceNames.certificateValidationRecords[certDomain]` |
+| `signudoc-cloudfront-distribution`           | `IEdgeDistributionConfig.resourceNames.distribution`                             |
+| `signudoc-cloudfront-production-dns`         | `IEdgeDistributionConfig.resourceNames.dnsRecords[host].a`                       |
+
+The DNS helper above creates an A record only. Configure only its `a` override; the AAAA record
+remains unpublished and caller-owned. Do not invent an existing AAAA name or create an AAAA
+record as part of adoption. The same rule applies to imported ReyemTech DNS records: only
+configure overrides for records that actually exist in the stack state. The known names map as
+follows:
+
+| Imported record                 | `resourceNames.dnsRecords` override                               |
+| ------------------------------- | ----------------------------------------------------------------- |
+| `reyemtech-www-reyem-tech-a`    | `{ "www.reyem.tech": { a: "reyemtech-www-reyem-tech-a" } }`       |
+| `reyemtech-www-reyem-tech-aaaa` | `{ "www.reyem.tech": { aaaa: "reyemtech-www-reyem-tech-aaaa" } }` |
+| `reyemtech-lp-reyem-tech-a`     | `{ "lp.reyem.tech": { a: "reyemtech-lp-reyem-tech-a" } }`         |
+| `reyemtech-lp-reyem-tech-aaaa`  | `{ "lp.reyem.tech": { aaaa: "reyemtech-lp-reyem-tech-aaaa" } }`   |
+
+Use these nested maps in the matching configuration fields. `<certDomain>` and `<host>` below
+stand for the exact certificate domain and hostname keys, not literal key names:
+
+```typescript
+const signudocResourceNames = {
+  vpcOrigin: "signudoc-cloudfront-vpc-origin",
+  originRequestPolicy: "signudoc-cloudfront-origin-request",
+};
+
+const signudocDistributionResourceNames = {
+  managedCertificate: "signudoc-cloudfront-certificate",
+  certificateValidation: "signudoc-cloudfront-certificate-validation",
+  certificateValidationRecords: {
+    "<certDomain>": "signudoc-cloudfront-certificate-dns",
+  },
+  distribution: "signudoc-cloudfront-distribution",
+  dnsRecords: {
+    "<host>": { a: "signudoc-cloudfront-production-dns" },
+  },
+};
+
+const reyemtechDistributionResourceNames = {
+  dnsRecords: {
+    "www.reyem.tech": {
+      a: "reyemtech-www-reyem-tech-a",
+      aaaa: "reyemtech-www-reyem-tech-aaaa",
+    },
+    "lp.reyem.tech": {
+      a: "reyemtech-lp-reyem-tech-a",
+      aaaa: "reyemtech-lp-reyem-tech-aaaa",
+    },
+  },
+};
+```
+
+Resources or address-family records missing from the legacy helper are caller-owned and must
+not be introduced as part of adoption. In particular, the signudoc DNS config publishes A only;
+the imported ReyemTech entries above include both existing address families. Apply overrides only after confirming each matching
+logical name and physical resource in that consumer stack. Then run `pulumi preview --diff` and
+gate apply on preserving existing resource identities, DNS targets, certificate, aliases, and
+origin associations; review and resolve any replacement, deletion, or unplanned record first.
 
 Before applying a consumer change, run `pulumi preview --diff` in that consumer stack. Inspect
 the full diff for distribution or record replacements/deletions, changed alias targets,

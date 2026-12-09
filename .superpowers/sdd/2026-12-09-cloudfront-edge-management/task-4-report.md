@@ -5,6 +5,8 @@
 - Updated `src/cdn/README.md` with shared private NLB/Traefik hostname routing, cache defaults and safety, policy behavior and precedence, optional viewer-IP handling, certificate/DNS ownership, and state-safe adoption guidance.
 - Expanded `docs/examples/aws.md` with multi-zone Route 53 provider mapping, existing and managed certificate usage, static-path cache opt-in, and the consumer-side Pulumi preview checklist.
 - Updated `docs/examples.md` to point readers to CloudFront certificate, cache, and adoption examples.
+- Follow-up: added a public custom-origin example and concrete Pulumi logical-name mappings for signudoc and imported ReyemTech DNS adoption, including the A-only signudoc behavior.
+- Confirmed the API supports partial address-family name overrides, so A-only adoption does not require an invented AAAA name.
 
 ## API checks
 

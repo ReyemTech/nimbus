@@ -517,6 +517,26 @@ describe("platform stack — Traefik CloudFront entrypoint", () => {
     expect(trustedIPs(ports)).toEqual(["10.0.1.0/24"]);
     expect(ports.cloudfront.forwardedHeaders).not.toHaveProperty("insecure");
   });
+
+  it.each([
+    { field: "targetPort", raw: "web", expected: "cloudfront" },
+    { field: "containerPort", raw: 9000, expected: 18081 },
+    { field: "protocol", raw: "UDP", expected: "TCP" },
+  ])("enforces the dedicated CloudFront $field over raw values", ({ field, raw, expected }) => {
+    const http = { middlewares: ["test@kubernetescrd"] };
+    const ports = deploy({
+      cloudFront: { enabled: true, port: 18081, trustedCidrs: ["10.0.1.0/24"] },
+      values: { ports: { cloudfront: { [field]: raw, http } } },
+    });
+
+    expect(ports.cloudfront).toMatchObject({
+      [field]: expected,
+      port: 18081,
+      exposedPort: 18081,
+      http,
+    });
+  });
+
   it.each(["ports", "cloudfront", "expose"])(
     "resolves Output-valued %s before enforcing typed CloudFront settings",
     async (outputLevel) => {

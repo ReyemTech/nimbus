@@ -332,13 +332,14 @@ beforeEach(() => {
 describe("platform stack — Traefik CloudFront entrypoint", () => {
   function deployTraefikPorts(
     traefik?: IPlatformStackConfig["traefik"],
-    cluster = makeCluster("test")
+    cluster = makeCluster("test"),
+    robotsBlock = false
   ) {
     createPlatformStack("test", {
       cluster,
       domain: "example.com",
       traefik,
-      robotsBlock: true,
+      robotsBlock,
       certManager: { enabled: false },
     });
     return createdReleases.find((release) => release.name === "test-traefik")?.args.values.ports;
@@ -363,7 +364,7 @@ describe("platform stack — Traefik CloudFront entrypoint", () => {
   }
 
   it("leaves Traefik chart values unchanged when cloudFront is omitted", () => {
-    const ports = deploy();
+    const ports = deploy(undefined, undefined, true);
 
     expect(ports).not.toHaveProperty("cloudfront");
     expect(ports.web).toEqual({
@@ -392,6 +393,23 @@ describe("platform stack — Traefik CloudFront entrypoint", () => {
     });
     expect(trustedIPs(ports)).toEqual(["10.0.1.0/24", "fd00:1::/64"]);
     expect(ports.cloudfront.forwardedHeaders).not.toHaveProperty("insecure");
+  });
+
+  it("applies robots blocking to CloudFront while preserving caller middleware", () => {
+    const middlewares = ["custom-header@kubernetescrd"];
+    const ports = deploy(
+      {
+        cloudFront: { enabled: true, trustedCidrs: ["10.0.1.0/24"] },
+        values: { ports: { cloudfront: { http: { middlewares } } } },
+      },
+      undefined,
+      true
+    );
+
+    expect(ports.cloudfront.http.middlewares).toEqual([
+      ...middlewares,
+      "traefik-robots-block@kubernetescrd",
+    ]);
   });
 
   it("uses explicit CloudFront trusted CIDRs before derived subnet CIDRs", () => {
@@ -475,9 +493,13 @@ describe("platform stack — Traefik CloudFront entrypoint", () => {
   });
 
   it("does not configure forwarded-header trust on web or websecure", () => {
-    const ports = deploy({
-      cloudFront: { enabled: true, trustedCidrs: ["10.0.1.0/24"] },
-    });
+    const ports = deploy(
+      {
+        cloudFront: { enabled: true, trustedCidrs: ["10.0.1.0/24"] },
+      },
+      undefined,
+      true
+    );
 
     expect(ports.web).not.toHaveProperty("forwardedHeaders.trustedIPs");
     expect(ports.web).not.toHaveProperty("forwardedHeaders.insecure");

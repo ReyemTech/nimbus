@@ -16,6 +16,8 @@ import { resolvePodDisruptionBudget } from "../../availability";
 import { ensureNamespace } from "../../utils/ensure-namespace";
 import { chartPodPlacement } from "./scheduling";
 
+const ROBOTS_BLOCK_MIDDLEWARE = "traefik-robots-block@kubernetescrd";
+
 function nativeBudget(
   config: IPlatformComponentConfig,
   replicas: number,
@@ -99,7 +101,8 @@ export function resolveCloudFrontTrustedCidrs(
 function withCloudFrontPort(
   cloudFront: ICloudFrontTraefikConfig,
   ports: pulumi.Input<Readonly<Record<string, unknown>>>,
-  clusterPrivateSubnetCidrs?: pulumi.Output<ReadonlyArray<string>>
+  clusterPrivateSubnetCidrs?: pulumi.Output<ReadonlyArray<string>>,
+  robotsBlock = false
 ): pulumi.Output<Record<string, unknown>> {
   const { port = 8081 } = cloudFront;
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -117,6 +120,16 @@ function withCloudFrontPort(
     if (rawHttp && typeof rawHttp === "object" && "tls" in rawHttp) {
       const { tls: _tls, ...http } = rawHttp;
       rawCloudFront.http = http;
+    }
+    if (robotsBlock) {
+      const http = (rawCloudFront.http ?? {}) as Record<string, unknown>;
+      const middlewares = Array.isArray(http.middlewares) ? http.middlewares : [];
+      rawCloudFront.http = {
+        ...http,
+        middlewares: middlewares.includes(ROBOTS_BLOCK_MIDDLEWARE)
+          ? middlewares
+          : [...middlewares, ROBOTS_BLOCK_MIDDLEWARE],
+      };
     }
     const rawExpose = rawCloudFront.expose as Record<string, unknown> | undefined;
     return {
@@ -159,7 +172,7 @@ export function deployTraefik(
     metrics: { expose: { default: true } },
     web: { http: { redirections: { entryPoint: { to: "websecure", scheme: "https" } } } },
     ...(robotsBlock && {
-      websecure: { http: { middlewares: ["traefik-robots-block@kubernetescrd"] } },
+      websecure: { http: { middlewares: [ROBOTS_BLOCK_MIDDLEWARE] } },
     }),
   };
   const cloudFront = config?.cloudFront;
@@ -170,7 +183,12 @@ export function deployTraefik(
     ports: defaultPorts,
     ...config?.values,
     ...(cloudFront?.enabled && {
-      ports: withCloudFrontPort(cloudFront, rawPorts ?? defaultPorts, clusterPrivateSubnetCidrs),
+      ports: withCloudFrontPort(
+        cloudFront,
+        rawPorts ?? defaultPorts,
+        clusterPrivateSubnetCidrs,
+        robotsBlock
+      ),
     }),
     deployment: {
       ...(rawDeployment ?? {}),

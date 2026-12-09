@@ -528,6 +528,22 @@ describe("createAwsCloudFront", () => {
     expect(vpcOrigins[0]?.args.vpcOriginEndpointConfig).toMatchObject({ name: endpointName });
   });
 
+  it("keeps legacy truncation for an omitted endpoint name with a long stack name", () => {
+    const name = "stack".repeat(18);
+    createAwsCloudFront(name, {
+      ...config,
+      vpcOrigin: {
+        type: "alb-vpc",
+        albArn: mockAwsState.alb.arn,
+        albSecurityGroupIds: ["sg-alb-a"],
+      },
+    });
+
+    expect(vpcOrigins[0]?.args.vpcOriginEndpointConfig).toMatchObject({
+      name: `${name}-vpc-origin`.slice(0, 64),
+    });
+  });
+
   it("requires a listener lookup when an NLB has an explicit origin provider", () => {
     const origin = { ref: "regional" } as unknown as aws.Provider;
     mockAwsState.alb.arn = nlbArn;

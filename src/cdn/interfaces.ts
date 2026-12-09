@@ -22,7 +22,11 @@ export type CloudFrontViewerProtocolPolicy = "allow-all" | "https-only" | "redir
 /** Shared private Application Load Balancer origin managed by CloudFront VPC Origins. */
 export interface IEdgeVpcAlbOriginConfig {
   readonly type: "alb-vpc";
-  /** CloudFront VPC Origin endpoint name. Defaults to the existing derived name. */
+  /**
+   * Explicit names must be non-empty ASCII letters, digits, hyphens, or underscores. They are
+   * passed unchanged and may exceed 64 characters. If omitted, the derived default retains its
+   * legacy 64-character truncation.
+   */
   readonly endpointName?: string;
   /** ARN of an existing internal Application Load Balancer. */
   readonly albArn: pulumi.Input<string>;
@@ -41,7 +45,11 @@ export interface IEdgeVpcAlbOriginConfig {
 /** Shared private Network Load Balancer origin managed by CloudFront VPC Origins. */
 export interface IEdgeVpcNlbOriginConfig {
   readonly type: "nlb-vpc";
-  /** CloudFront VPC Origin endpoint name. Defaults to the existing derived name. */
+  /**
+   * Explicit names must be non-empty ASCII letters, digits, hyphens, or underscores. They are
+   * passed unchanged and may exceed 64 characters. If omitted, the derived default retains its
+   * legacy 64-character truncation.
+   */
   readonly endpointName?: string;
   /** ARN of an existing internal Network Load Balancer. */
   readonly nlbArn: pulumi.Input<string>;

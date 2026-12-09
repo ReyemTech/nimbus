@@ -81,3 +81,10 @@ Result: **3 failed, 133 passed**. The tests showed invalid explicit characters w
 ### Fix
 
 Explicit `vpcOrigin.endpointName` values must be non-empty and use ASCII letters, digits, hyphens, or underscores, and are passed to CloudFront unchanged. The existing derived default still truncates to 64 characters for compatibility. Explicit names longer than 64 are accepted because the VPC Origin API docs do not establish that limit; the CloudFront Function limit applies to a different resource.
+
+## Endpoint-name contract and legacy default regression
+
+Added matching interface documentation for ALB and NLB endpoint names, including the accepted explicit character set, unchanged pass-through, no 64-character limit for explicit names, and the legacy truncation rule for omitted defaults. Added a regression test proving a long stack-derived default is truncated to 64 characters. The focused test passed before and after the comment-only API documentation update, confirming existing runtime behavior.
+
+- Focused CloudFront tests — **137 passed**.
+- Typecheck, ESLint, Prettier, and `git diff --check` — passed.

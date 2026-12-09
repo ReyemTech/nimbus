@@ -1,0 +1,25 @@
+# Task 4 report: CloudFront edge documentation
+
+## Delivered
+
+- Updated `src/cdn/README.md` with shared private NLB/Traefik hostname routing, cache defaults and safety, policy behavior and precedence, optional viewer-IP handling, certificate/DNS ownership, and state-safe adoption guidance.
+- Expanded `docs/examples/aws.md` with multi-zone Route 53 provider mapping, existing and managed certificate usage, static-path cache opt-in, and the consumer-side Pulumi preview checklist.
+- Updated `docs/examples.md` to point readers to CloudFront certificate, cache, and adoption examples.
+
+## API checks
+
+Checked all documented configuration names and constraints against `src/cdn/interfaces.ts` and the final implementation in `src/aws/cloudfront.ts`. This includes `route53Zones`, zone `provider`, `managedCertificate.validationZones`, distribution/behavior policy fields, `viewerIpHeader`, and `resourceNames`. Confirmed ACM validation CNAME ownership is checked within one call and that certificate ARN reuse is the documented cross-call rule.
+
+## Verification
+
+- `npx prettier --check src/cdn/README.md docs/examples/aws.md docs/examples.md` — passed.
+- `git diff --check` — passed.
+- `npm run typecheck` — passed.
+- No tests were run; no live AWS, CloudFront, certificate, Route 53, or consumer-stack operations were performed.
+
+## Files
+
+- `src/cdn/README.md`
+- `docs/examples/aws.md`
+- `docs/examples.md`
+- `.superpowers/sdd/2026-12-09-cloudfront-edge-management/task-4-report.md`

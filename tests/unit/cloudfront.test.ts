@@ -48,7 +48,6 @@ const mockPulumi = vi.hoisted(() => {
 });
 
 const mockAwsState = vi.hoisted(() => ({
-  listenerProtocol: "TCP",
   alb: {
     arn: "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/private/abc",
     dnsName: "internal-traefik-123.us-east-1.elb.amazonaws.com",
@@ -129,9 +128,6 @@ vi.mock("@pulumi/pulumi", async (importOriginal) => ({
 
 vi.mock("@pulumi/aws", () => ({
   lb: {
-    getListenerOutput: vi.fn((args: { port: number }) =>
-      mockPulumi.output({ ...args, protocol: mockAwsState.listenerProtocol })
-    ),
     getLoadBalancerOutput: vi.fn(() => mockPulumi.output(mockAwsState.alb)),
   },
   ec2: {
@@ -218,7 +214,6 @@ void typedNlbOrigin;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mockAwsState.listenerProtocol = "TCP";
   originRequestPolicies.length = 0;
   cloudFrontFunctions.length = 0;
   distributions.length = 0;
@@ -391,33 +386,64 @@ describe("createAwsCloudFront", () => {
     }
   });
 
-  it.each(["TCP", "TLS", "UDP"])(
-    "validates an explicit-provider NLB's %s listener through Pulumi",
-    (protocol) => {
+  it("requires a listener lookup when an NLB has an explicit origin provider", () => {
+    const origin = { ref: "regional" } as unknown as aws.Provider;
+    mockAwsState.alb.arn = nlbArn;
+    mockAwsState.alb.loadBalancerType = "network";
+    mockAwsState.alb.securityGroups = ["sg-nlb"];
+
+    expect(() => createCdn("prod", { ...makeNlbConfig(), providers: { origin } })).toThrow(
+      /listenerLookup.*providers\.origin/
+    );
+    expect(vpcOrigins).toHaveLength(0);
+    expect(mockElbv2State.requests).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: "TCP on the configured port",
+      listeners: [{ port: 8080, protocol: "TCP" }],
+    },
+    {
+      name: "TLS on another port",
+      listeners: [
+        { port: 8080, protocol: "TCP" },
+        { port: 8443, protocol: "TLS" },
+      ],
+      error: /TLS listener.*8443/,
+    },
+    {
+      name: "no TCP on the configured port",
+      listeners: [
+        { port: 8080, protocol: "UDP" },
+        { port: 80, protocol: "TCP" },
+      ],
+      error: /must have a TCP listener on HTTP port 8080/,
+    },
+  ])(
+    "validates an explicit-provider NLB with $name using its complete listener list",
+    async ({ listeners, error }) => {
       mockAwsState.alb.arn = nlbArn;
       mockAwsState.alb.loadBalancerType = "network";
       mockAwsState.alb.securityGroups = ["sg-nlb"];
-      mockAwsState.listenerProtocol = protocol;
       const origin = { ref: "regional" } as unknown as aws.Provider;
-      const create = () =>
-        createCdn("prod", {
-          ...makeNlbConfig({ httpPort: 8080 }),
-          providers: { origin },
-        });
+      const listenerLookup = vi.fn().mockResolvedValue(listeners);
+      createCdn("prod", {
+        ...makeNlbConfig({ httpPort: 8080, listenerLookup }),
+        providers: { origin },
+      });
 
-      if (protocol === "TCP") {
-        create();
-        expect(vpcOrigins[0]?.args.vpcOriginEndpointConfig).toMatchObject({
-          arn: { value: nlbArn },
-        });
-      } else {
-        expect(create).toThrow(/must have a TCP listener on HTTP port 8080/);
-      }
-      expect(aws.lb.getListenerOutput).toHaveBeenCalledExactlyOnceWith(
-        { loadBalancerArn: nlbArn, port: 8080, region: "us-east-1" },
-        { provider: origin }
-      );
+      const endpoint = vpcOrigins[0]?.args.vpcOriginEndpointConfig as {
+        arn: { value: string | Promise<string> };
+      };
+      expect(listenerLookup).toHaveBeenCalledExactlyOnceWith("us-east-1", nlbArn);
       expect(mockElbv2State.requests).toEqual([]);
+      const endpointArn = Promise.resolve(endpoint.arn.value);
+      if (error) {
+        await expect(endpointArn).rejects.toThrow(error);
+      } else {
+        await expect(endpointArn).resolves.toBe(nlbArn);
+      }
     }
   );
 
@@ -462,21 +488,29 @@ describe("createAwsCloudFront", () => {
     expect(distributions).toHaveLength(0);
   });
 
-  it.each([true, false])("requires exactly one certificate mode (both supplied: %s)", (both) => {
+  it.each([
+    [undefined, "x-reyem-client-host"],
+    ["X-Custom-Host", "x-custom-host"],
+  ])(
+    "rejects explicit auth that conflicts with the client-host header (%s)",
+    (clientHostHeader, headerName) => {
+      expect(() =>
+        createCdn("prod", {
+          ...config,
+          clientHostHeader,
+          originSecretHeader: undefined,
+          originSecretValue: undefined,
+          originAuth: { headerName, value: "origin-secret" },
+        })
+      ).toThrow(/originAuth.headerName.*clientHostHeader/);
+      expect(distributions).toHaveLength(0);
+    }
+  );
+
+  it("preserves legacy auth when the headers share a name", () => {
     expect(() =>
-      createCdn("prod", {
-        ...config,
-        distributions: [
-          {
-            ...publicDistribution,
-            ...(both
-              ? { managedCertificate: { validationZones: { "www.reyem.tech": "main" } } }
-              : { certificateArn: undefined }),
-          },
-        ],
-      })
-    ).toThrow(/exactly one of certificateArn and managedCertificate/);
-    expect(distributions).toHaveLength(0);
+      createCdn("prod", { ...config, clientHostHeader: config.originSecretHeader })
+    ).not.toThrow();
   });
 
   it("requires either a public domain origin or shared VPC origin", () => {

@@ -108,22 +108,7 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
   const clientHostHeader = config.clientHostHeader ?? DEFAULT_CLIENT_HOST_HEADER;
 
   validateConfig(config, clientHostHeader);
-  const originAuthHeader = resolveOriginAuthHeader(config);
-  const { hostedZoneId } = config;
-  if (hostedZoneId === undefined) {
-    throw new ConfigError(
-      "CloudFront aliases require hostedZoneId",
-      "CONFIG_MISSING",
-      "hostedZoneId"
-    );
-  }
-  if (config.distributions.some(({ managedCertificate }) => managedCertificate !== undefined)) {
-    throw new ConfigError(
-      "CloudFront requires an existing ACM certificate ARN",
-      "CONFIG_MISSING",
-      "certificateArn"
-    );
-  }
+  const originAuthHeader = resolveOriginAuthHeader(config, clientHostHeader);
 
   const cloudFrontProvider = config.providers?.cloudFront;
   const cloudFrontOptions = cloudFrontProvider ? { provider: cloudFrontProvider } : undefined;
@@ -268,7 +253,7 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
           recordNames?.a ?? `${aliasResourceName}-a`,
           hostname,
           "A",
-          hostedZoneId,
+          config.hostedZoneId,
           cloudFrontDistribution,
           config.providers?.route53
         );
@@ -276,7 +261,7 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
           recordNames?.aaaa ?? `${aliasResourceName}-aaaa`,
           hostname,
           "AAAA",
-          hostedZoneId,
+          config.hostedZoneId,
           cloudFrontDistribution,
           config.providers?.route53
         );
@@ -310,6 +295,14 @@ function createVpcOrigin(
     ? config.nlbSecurityGroupIds
     : config.albSecurityGroupIds;
   const originProvider = options.providers?.origin;
+  const listenerLookup = isNlb && originProvider ? config.listenerLookup : getNlbListeners;
+  if (typeof listenerLookup !== "function") {
+    throw new ConfigError(
+      "vpcOrigin.listenerLookup is required when providers.origin is set for an NLB",
+      "CONFIG_MISSING",
+      "vpcOrigin.listenerLookup"
+    );
+  }
   const originLookupOptions = originProvider ? { provider: originProvider } : undefined;
   const loadBalancer = aws.lb.getLoadBalancerOutput({ arn: loadBalancerArn }, originLookupOptions);
   const httpPort = config.httpPort ?? 80;
@@ -396,24 +389,9 @@ function createVpcOrigin(
 
   const validation = isNlb
     ? pulumi
-        .all([
-          baseValidation,
-          loadBalancer.apply(({ region, arn }) =>
-            originProvider
-              ? aws.lb
-                  .getListenerOutput(
-                    { loadBalancerArn: arn, port: httpPort, region },
-                    originLookupOptions
-                  )
-                  .apply((listener) => [listener])
-              : getNlbListeners(region, arn)
-          ),
-        ])
+        .all([baseValidation, loadBalancer.apply(({ region, arn }) => listenerLookup(region, arn))])
         .apply(([validated, listeners]) => {
-          // CloudFront validates all listeners at creation when the origin uses an explicit provider.
-          const tlsListener = originProvider
-            ? undefined
-            : listeners.find(({ protocol }) => protocol.toUpperCase() === "TLS");
+          const tlsListener = listeners.find(({ protocol }) => protocol.toUpperCase() === "TLS");
           if (tlsListener) {
             throw new ConfigError(
               `CloudFront VPC Origin NLB "${validated.arn}" cannot have a TLS listener (port ${tlsListener.port})`,
@@ -676,7 +654,8 @@ function createAliasRecord(
 }
 
 function resolveOriginAuthHeader(
-  config: ICdnConfig
+  config: ICdnConfig,
+  clientHostHeader: string
 ): { name: string; value: pulumi.Input<string> } | undefined {
   const { originAuth, originSecretHeader, originSecretValue } = config;
   if (originAuth) {
@@ -688,6 +667,13 @@ function resolveOriginAuthHeader(
       );
     }
     validateCustomHeader(originAuth.headerName, "originAuth.headerName");
+    if (originAuth.headerName.toLowerCase() === clientHostHeader.toLowerCase()) {
+      throw new ConfigError(
+        "originAuth.headerName must differ from clientHostHeader",
+        "CONFIG_INVALID",
+        "originAuth.headerName"
+      );
+    }
     return { name: originAuth.headerName, value: pulumi.secret(originAuth.value) };
   }
   if (originSecretHeader !== undefined && originSecretValue !== undefined) {
@@ -773,16 +759,6 @@ function validateConfig(config: ICdnConfig, clientHostHeader: string): void {
 
   const hostnames = new Set<string>();
   for (const distribution of config.distributions) {
-    if (
-      (distribution.certificateArn === undefined) ===
-      (distribution.managedCertificate === undefined)
-    ) {
-      throw new ConfigError(
-        `Distribution "${distribution.hostname}" requires exactly one of certificateArn and managedCertificate`,
-        "CONFIG_INVALID",
-        "distributions"
-      );
-    }
     const aliases = [distribution.hostname, ...(distribution.aliases ?? [])];
     for (const alias of aliases) {
       const hostname = alias.toLowerCase();

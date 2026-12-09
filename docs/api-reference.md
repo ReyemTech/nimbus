@@ -45,6 +45,44 @@ For AWS EKS Route 53 split DNS, `externalDns.route53.privateHostedZones` opts in
 
 In split-zone mode, Helm-managed cert-manager uses public recursive DNS resolvers for DNS-01 self-checks. Configure `externalDns.route53.dns01RecursiveNameservers` to use resolvers reachable from your cluster. The EKS community cert-manager add-on is not supported with split DNS because Nimbus cannot configure its controller arguments through the add-on lifecycle.
 
+### CloudFront forwarded headers in Traefik
+
+`ITraefikConfig.cloudFront` accepts an `ICloudFrontTraefikConfig`. Set `enabled: true` to add a
+dedicated HTTP entrypoint named `cloudfront`. To keep your current ingress configuration, leave
+`traefik.cloudFront` unset.
+
+```typescript
+import { createPlatformStack } from "@reyemtech/nimbus";
+
+const platform = createPlatformStack("platform", {
+  cluster,
+  domain: "reyem.tech",
+  traefik: {
+    cloudFront: { enabled: true }, // derives trusted CIDRs for Nimbus-owned AWS networking
+  },
+});
+```
+
+| Option         | Behavior                                                                                       |
+| -------------- | ---------------------------------------------------------------------------------------------- |
+| `enabled`      | Defaults to `false`.                                                                           |
+| `port`         | Sets both the Traefik entrypoint and its exposed Kubernetes Service port. Defaults to `8081`.  |
+| `trustedCidrs` | Overrides the derived AWS private subnet CIDRs. Required with existing or external networking. |
+
+The trusted CIDRs must cover the NLB source addresses that Traefik sees in your topology.
+The viewer IP remains in forwarded headers such as `X-Forwarded-For`. Restrict NLB ingress on this
+port to CloudFront's service-managed VPC Origin security group
+(`CloudFront-VPCOrigins-Service-SG`).
+
+Use the same port for `traefik.cloudFront.port`, the NLB's TCP listener, and the CloudFront VPC
+Origin's HTTP port (`vpcOrigin.httpPort` in `createCdn`). To use a custom port, choose an available
+port and set it in all three places. Routes that explicitly set `entryPoints` must include
+`cloudfront` to receive traffic on this port. Enabling the option leaves explicit router
+entrypoint selections as configured.
+
+See the [CloudFront and NLB example](examples.md#trusted-forwarded-headers-through-a-private-nlb)
+for explicit CIDRs and the upgrade sequence.
+
 ## ServiceAccount access
 
 `createServiceAccountAccess(name, config)` accepts an `IServiceAccountAccessConfig` with a cluster, a typed `scope`, and optional ServiceAccount namespace and API endpoint override. Scopes support cluster `cluster-admin`/`view`, namespace `admin`/`edit`/`view`, and custom Role or ClusterRole references. The returned `IServiceAccountAccess` includes the ServiceAccount, token Secret, RBAC binding, and secret `kubeconfig` output.

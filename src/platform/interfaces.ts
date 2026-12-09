@@ -45,6 +45,21 @@ export interface IPlatformComponentConfig {
   readonly dependsOn?: ReadonlyArray<pulumi.Resource>;
 }
 
+/** Dedicated entrypoint for CloudFront traffic. */
+export interface ICloudFrontTraefikConfig {
+  /** Enable the CloudFront entrypoint. Default: false. */
+  readonly enabled?: boolean;
+  /** Traefik entrypoint and exposed Service port. Default: 8081. */
+  readonly port?: number;
+  /** Trusted immediate proxy CIDRs. Defaults to Nimbus-owned AWS private subnet CIDRs. */
+  readonly trustedCidrs?: ReadonlyArray<string>;
+}
+
+/** Traefik ingress controller configuration. */
+export interface ITraefikConfig extends IPlatformComponentConfig {
+  readonly cloudFront?: ICloudFrontTraefikConfig;
+}
+
 /** External DNS component configuration with provider-specific auth. */
 export interface IExternalDnsConfig extends IPlatformComponentConfig {
   readonly dnsProvider: DnsProvider;
@@ -291,7 +306,7 @@ export interface IPlatformStackConfig {
   readonly domain: string;
 
   /** Core components (enabled by default). */
-  readonly traefik?: IPlatformComponentConfig;
+  readonly traefik?: ITraefikConfig;
   readonly certManager?: IPlatformComponentConfig;
   readonly externalDns?: IExternalDnsConfig;
   /** Kubernetes dashboard. Disabled by default; included in access-gateway outputs when enabled. */

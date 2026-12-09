@@ -208,6 +208,8 @@ export { STATE_BACKEND_TYPES } from "./state";
 export {
   type DnsProvider,
   type IPlatformComponentConfig,
+  type ICloudFrontTraefikConfig,
+  type ITraefikConfig,
   type IExternalDnsConfig,
   type IRoute53ExternalDnsConfig,
   type IRoute53PrivateHostedZoneConfig,

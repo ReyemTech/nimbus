@@ -4,9 +4,14 @@
  * @module platform/components/traefik
  */
 
+import { isIP } from "node:net";
 import * as k8s from "@pulumi/kubernetes";
-import type * as pulumi from "@pulumi/pulumi";
-import type { IPlatformComponentConfig } from "../interfaces";
+import * as pulumi from "@pulumi/pulumi";
+import type {
+  ICloudFrontTraefikConfig,
+  IPlatformComponentConfig,
+  ITraefikConfig,
+} from "../interfaces";
 import { resolvePodDisruptionBudget } from "../../availability";
 import { ensureNamespace } from "../../utils/ensure-namespace";
 import { chartPodPlacement } from "./scheduling";
@@ -44,13 +49,81 @@ function desiredReplicas(
   return typed ?? rawCount ?? fallback;
 }
 
+function validateCloudFrontTrustedCidrs(cidrs: ReadonlyArray<string>): ReadonlyArray<string> {
+  if (!Array.isArray(cidrs) || cidrs.length === 0) {
+    throw new Error(
+      "traefik.cloudFront.trustedCidrs must be a non-empty list. Set trustedCidrs explicitly or use a cluster with Nimbus-owned AWS networking and private subnets."
+    );
+  }
+
+  for (const cidr of cidrs) {
+    const [address, prefix, extra] = typeof cidr === "string" ? cidr.split("/") : [];
+    const version = address && !address.includes("%") ? isIP(address) : 0;
+    const prefixLength = Number(prefix);
+    if (
+      !version ||
+      !prefix ||
+      /\D/.test(prefix) ||
+      extra !== undefined ||
+      prefixLength > (version === 4 ? 32 : 128)
+    ) {
+      throw new Error(`traefik.cloudFront.trustedCidrs contains an invalid CIDR: ${cidr}`);
+    }
+    if (prefixLength === 0) {
+      throw new Error(`traefik.cloudFront.trustedCidrs cannot include a trust-all CIDR: ${cidr}`);
+    }
+  }
+  return cidrs;
+}
+
+export function resolveCloudFrontTrustedCidrs(
+  config: ICloudFrontTraefikConfig,
+  clusterPrivateSubnetCidrs?: pulumi.Output<ReadonlyArray<string>>
+): pulumi.Output<ReadonlyArray<string>> {
+  if (config.trustedCidrs !== undefined) {
+    return pulumi.output(validateCloudFrontTrustedCidrs(config.trustedCidrs));
+  }
+  if (clusterPrivateSubnetCidrs) {
+    return clusterPrivateSubnetCidrs.apply(validateCloudFrontTrustedCidrs);
+  }
+  throw new Error(
+    "Set traefik.cloudFront.trustedCidrs explicitly or use a cluster with Nimbus-owned AWS networking and private subnets."
+  );
+}
+
+function withCloudFrontPort(
+  cloudFront: ICloudFrontTraefikConfig,
+  ports: Readonly<Record<string, unknown>>,
+  clusterPrivateSubnetCidrs?: pulumi.Output<ReadonlyArray<string>>
+): Record<string, unknown> {
+  const { port = 8081 } = cloudFront;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("traefik.cloudFront.port must be an integer between 1 and 65535");
+  }
+  const rawCloudFront = ports.cloudfront as Record<string, unknown> | undefined;
+  const rawExpose = rawCloudFront?.expose as Record<string, unknown> | undefined;
+  return {
+    ...ports,
+    cloudfront: {
+      ...rawCloudFront,
+      port,
+      exposedPort: port,
+      expose: { ...rawExpose, default: true },
+      forwardedHeaders: {
+        trustedIPs: resolveCloudFrontTrustedCidrs(cloudFront, clusterPrivateSubnetCidrs),
+      },
+    },
+  };
+}
+
 export function deployTraefik(
   name: string,
-  config: IPlatformComponentConfig | undefined,
+  config: ITraefikConfig | undefined,
   provider: k8s.Provider,
   defaultVersion: string | undefined,
   robotsBlock?: boolean,
-  dependsOn?: ReadonlyArray<pulumi.Resource>
+  dependsOn?: ReadonlyArray<pulumi.Resource>,
+  clusterPrivateSubnetCidrs?: pulumi.Output<ReadonlyArray<string>>
 ): k8s.helm.v3.Release {
   ensureNamespace("traefik", provider);
 
@@ -63,17 +136,23 @@ export function deployTraefik(
     1,
     "deployment.replicas"
   );
+  const defaultPorts = {
+    metrics: { expose: { default: true } },
+    web: { http: { redirections: { entryPoint: { to: "websecure", scheme: "https" } } } },
+    ...(robotsBlock && {
+      websecure: { http: { middlewares: ["traefik-robots-block@kubernetescrd"] } },
+    }),
+  };
+  const cloudFront = config?.cloudFront;
+  const rawPorts = config?.values?.ports as Record<string, unknown> | undefined;
   const values = {
     ingressClass: { enabled: true, isDefaultClass: true, name: "traefik" },
     ingressRoute: { dashboard: { enabled: false } },
-    ports: {
-      metrics: { expose: { default: true } },
-      web: { http: { redirections: { entryPoint: { to: "websecure", scheme: "https" } } } },
-      ...(robotsBlock && {
-        websecure: { http: { middlewares: ["traefik-robots-block@kubernetescrd"] } },
-      }),
-    },
+    ports: defaultPorts,
     ...config?.values,
+    ...(cloudFront?.enabled && {
+      ports: withCloudFrontPort(cloudFront, rawPorts ?? defaultPorts, clusterPrivateSubnetCidrs),
+    }),
     deployment: {
       ...(rawDeployment ?? {}),
       ...(config?.scheduling?.replicas !== undefined

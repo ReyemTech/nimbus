@@ -294,7 +294,7 @@ vi.mock("@pulumi/pulumi", () => ({
 
 import { createPlatformStack } from "../../src/platform/stack";
 import type { ICluster } from "../../src/cluster";
-import type { IPlatformStack } from "../../src/platform";
+import type { IPlatformStack, IPlatformStackConfig } from "../../src/platform";
 import * as aws from "@pulumi/aws";
 
 function makeCluster(name: string): ICluster {
@@ -327,6 +327,169 @@ beforeEach(() => {
   createdClusterRoles = [];
   createdClusterRoleBindings = [];
   createdCustomResourcesForAssertions = [];
+});
+
+describe("platform stack — Traefik CloudFront entrypoint", () => {
+  function deploy(traefik?: IPlatformStackConfig["traefik"], cluster = makeCluster("test")) {
+    createPlatformStack("test", {
+      cluster,
+      domain: "example.com",
+      traefik,
+      robotsBlock: true,
+      certManager: { enabled: false },
+    });
+    return createdReleases.find((release) => release.name === "test-traefik")?.args.values.ports;
+  }
+
+  function trustedIPs(ports: ReturnType<typeof deploy>) {
+    let cidrs: unknown;
+    ports?.cloudfront?.forwardedHeaders.trustedIPs.apply((value: unknown) => {
+      cidrs = value;
+      return value;
+    });
+    return cidrs;
+  }
+
+  it("leaves Traefik chart values unchanged when cloudFront is omitted", () => {
+    const ports = deploy();
+
+    expect(ports).not.toHaveProperty("cloudfront");
+    expect(ports.web).toEqual({
+      http: { redirections: { entryPoint: { to: "websecure", scheme: "https" } } },
+    });
+    expect(ports.websecure).toEqual({
+      http: { middlewares: ["traefik-robots-block@kubernetescrd"] },
+    });
+  });
+
+  it("ignores disabled CloudFront settings", () => {
+    const ports = deploy({ cloudFront: { enabled: false, port: 0, trustedCidrs: [] } });
+
+    expect(ports).not.toHaveProperty("cloudfront");
+  });
+
+  it("configures a dedicated CloudFront entrypoint and exposed port", () => {
+    const ports = deploy({
+      cloudFront: { enabled: true, trustedCidrs: ["10.0.1.0/24", "fd00:1::/64"] },
+    });
+
+    expect(ports.cloudfront).toMatchObject({
+      port: 8081,
+      exposedPort: 8081,
+      expose: { default: true },
+    });
+    expect(trustedIPs(ports)).toEqual(["10.0.1.0/24", "fd00:1::/64"]);
+    expect(ports.cloudfront.forwardedHeaders).not.toHaveProperty("insecure");
+  });
+
+  it("uses explicit CloudFront trusted CIDRs before derived subnet CIDRs", () => {
+    const ports = deploy(
+      { cloudFront: { enabled: true, trustedCidrs: ["10.0.1.0/24"] } },
+      { ...makeCluster("test"), privateSubnetCidrs: mockOutput(["10.0.2.0/24"]) }
+    );
+
+    expect(trustedIPs(ports)).toEqual(["10.0.1.0/24"]);
+  });
+
+  it("derives CloudFront trusted CIDRs from cluster private subnets", () => {
+    const ports = deploy(
+      { cloudFront: { enabled: true } },
+      { ...makeCluster("test"), privateSubnetCidrs: mockOutput(["10.0.2.0/24", "10.0.3.0/24"]) }
+    );
+
+    expect(trustedIPs(ports)).toEqual(["10.0.2.0/24", "10.0.3.0/24"]);
+  });
+
+  it("rejects CloudFront entrypoint when no trusted CIDRs are available", () => {
+    expect(() => deploy({ cloudFront: { enabled: true } })).toThrow(
+      /trustedCidrs.*Nimbus-owned AWS networking/
+    );
+    expect(() =>
+      deploy(
+        { cloudFront: { enabled: true } },
+        { ...makeCluster("test"), privateSubnetCidrs: mockOutput([]) }
+      )
+    ).toThrow(/trustedCidrs.*Nimbus-owned AWS networking/);
+  });
+
+  it("rejects empty or invalid CloudFront trusted CIDRs", () => {
+    expect(() => deploy({ cloudFront: { enabled: true, trustedCidrs: [] } })).toThrow(
+      /trustedCidrs.*non-empty/
+    );
+    for (const cidr of ["not-a-cidr", "10.0.1.0", "10.0.1.0/33", "fd00:1::/129"]) {
+      expect(() => deploy({ cloudFront: { enabled: true, trustedCidrs: [cidr] } })).toThrow(
+        /trustedCidrs.*invalid CIDR/i
+      );
+    }
+  });
+
+  it("rejects trust-all CloudFront trusted CIDRs", () => {
+    for (const cidr of ["0.0.0.0/0", "::/0"]) {
+      expect(() => deploy({ cloudFront: { enabled: true, trustedCidrs: [cidr] } })).toThrow(
+        /trust-all/
+      );
+    }
+  });
+
+  it("allows a custom CloudFront entrypoint port", () => {
+    const ports = deploy({
+      cloudFront: { enabled: true, port: 8443, trustedCidrs: ["10.0.1.0/24"] },
+    });
+
+    expect(ports.cloudfront).toMatchObject({ port: 8443, exposedPort: 8443 });
+  });
+
+  it("rejects an invalid CloudFront entrypoint port", () => {
+    for (const port of [0, 8081.5, 65536]) {
+      expect(() =>
+        deploy({ cloudFront: { enabled: true, port, trustedCidrs: ["10.0.1.0/24"] } })
+      ).toThrow(/cloudFront.port.*integer.*1.*65535/);
+    }
+  });
+
+  it("does not configure forwarded-header trust on web or websecure", () => {
+    const ports = deploy({
+      cloudFront: { enabled: true, trustedCidrs: ["10.0.1.0/24"] },
+    });
+
+    expect(ports.web).not.toHaveProperty("forwardedHeaders.trustedIPs");
+    expect(ports.web).not.toHaveProperty("forwardedHeaders.insecure");
+    expect(ports.websecure).not.toHaveProperty("forwardedHeaders.trustedIPs");
+    expect(ports.websecure).not.toHaveProperty("forwardedHeaders.insecure");
+  });
+
+  it("preserves caller ports while enforcing typed CloudFront port and trust settings", () => {
+    const web = { port: 8080 };
+    const websecure = { port: 4443 };
+    const custom = { port: 9000 };
+    const ports = deploy({
+      cloudFront: { enabled: true, trustedCidrs: ["10.0.1.0/24"] },
+      values: {
+        ports: {
+          web,
+          websecure,
+          custom,
+          cloudfront: {
+            port: 8082,
+            exposedPort: 8083,
+            expose: { default: false },
+            forwardedHeaders: { insecure: true, trustedIPs: ["0.0.0.0/0"] },
+            http: { middlewares: ["test@kubernetescrd"] },
+          },
+        },
+      },
+    });
+
+    expect(ports).toMatchObject({ web, websecure, custom });
+    expect(ports.cloudfront).toMatchObject({
+      port: 8081,
+      exposedPort: 8081,
+      expose: { default: true },
+      http: { middlewares: ["test@kubernetescrd"] },
+    });
+    expect(trustedIPs(ports)).toEqual(["10.0.1.0/24"]);
+    expect(ports.cloudfront.forwardedHeaders).not.toHaveProperty("insecure");
+  });
 });
 
 describe("platform stack — ArgoCD values", () => {

@@ -1,10 +1,11 @@
 # CDN edge management
 
 `createCdn(name, config)` creates CloudFront distributions for public application hostnames.
-It can use public custom origins or one existing private ALB/NLB VPC Origin shared by the
-distributions in that call. For private origins, Nimbus preserves the viewer `Host`, so one
-Traefik NLB can route several application hostnames. The ALB/NLB, listener, targets, and Traefik
-routes remain caller-owned.
+It can use public custom origins or create one Nimbus-managed CloudFront VPC Origin backed by an
+existing private ALB/NLB and shared by the distributions in that call. Callers provide the ALB/NLB
+ARN; there is no input for a caller-created CloudFront VPC Origin ID. For private origins, Nimbus
+preserves the viewer `Host`, so one Traefik NLB can route several application hostnames. The
+ALB/NLB, listener, targets, and Traefik routes remain caller-owned.
 
 ## Shared private NLB and hostname routing
 

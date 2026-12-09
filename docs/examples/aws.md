@@ -727,8 +727,9 @@ when the application's A/CNAME record is private.
 
 ## CloudFront certificates, policies, and safe adoption
 
-`createCdn` can attach one existing private Traefik NLB VPC Origin to several distributions. A
-single distribution can also serve several hostnames using `aliases`; private-origin requests
+`createCdn` creates a Nimbus-managed CloudFront VPC Origin from the existing private Traefik NLB
+and can share it among several distributions. It accepts the NLB ARN, not an existing CloudFront
+VPC Origin ID. A single distribution can also serve several hostnames using `aliases`; private-origin requests
 retain viewer `Host`, so Traefik selects the matching application route. See the runnable
 [NLB example above](#shared-private-traefik-nlb-with-http-vpc-origin). Dynamic, authenticated,
 session-dependent, or personalized routes must use `CachingDisabled` unless the application

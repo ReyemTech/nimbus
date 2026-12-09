@@ -8,6 +8,7 @@
 - Follow-up: added a public custom-origin example and concrete Pulumi logical-name mappings for signudoc and imported ReyemTech DNS adoption, including the A-only signudoc behavior.
 - Confirmed the API supports partial address-family name overrides, so A-only adoption does not require an invented AAAA name.
 - Follow-up: documented the distinct Pulumi VPC Origin logical name, CloudFront endpoint name, and distribution origin ID; added the current CAC-1 signudoc endpoint/origin values and slug-collision/tag notes.
+- Follow-up: clarified that Nimbus creates the CloudFront VPC Origin from the caller's ALB/NLB ARN and does not accept an existing CloudFront VPC Origin ID.
 
 ## API checks
 

@@ -493,6 +493,41 @@ describe("createAwsCloudFront", () => {
     }
   });
 
+  it.each(["", "invalid*endpoint", "name with spaces", "name/with/slash"])(
+    "rejects invalid explicit VPC Origin endpoint names %j",
+    (endpointName) => {
+      expect(() =>
+        createAwsCloudFront("prod", {
+          ...config,
+          vpcOrigin: {
+            type: "alb-vpc",
+            albArn: mockAwsState.alb.arn,
+            albSecurityGroupIds: ["sg-alb-a"],
+            endpointName,
+          },
+        })
+      ).toThrow(/vpcOrigin.endpointName/);
+      expect(vpcOrigins).toHaveLength(0);
+      expect(distributions).toHaveLength(0);
+    }
+  );
+
+  it("passes a valid explicit VPC Origin endpoint name over 64 characters unchanged", () => {
+    const endpointName = "long-endpoint-".repeat(7);
+    expect(endpointName.length).toBeGreaterThan(64);
+    createAwsCloudFront("prod", {
+      ...config,
+      vpcOrigin: {
+        type: "alb-vpc",
+        albArn: mockAwsState.alb.arn,
+        albSecurityGroupIds: ["sg-alb-a"],
+        endpointName,
+      },
+    });
+
+    expect(vpcOrigins[0]?.args.vpcOriginEndpointConfig).toMatchObject({ name: endpointName });
+  });
+
   it("requires a listener lookup when an NLB has an explicit origin provider", () => {
     const origin = { ref: "regional" } as unknown as aws.Provider;
     mockAwsState.alb.arn = nlbArn;

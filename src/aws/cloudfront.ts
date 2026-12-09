@@ -944,7 +944,7 @@ function createVpcOrigin(
     options.resourceNames?.vpcOrigin ?? `${name}-vpc-origin`,
     {
       vpcOriginEndpointConfig: {
-        name: (config.endpointName ?? `${name}-vpc-origin`).slice(0, 64),
+        name: config.endpointName ?? `${name}-vpc-origin`.slice(0, 64),
         arn: validation.apply(({ arn }) => arn),
         httpPort,
         httpsPort,
@@ -1230,6 +1230,7 @@ function validateConfig(config: ICdnConfig, clientHostHeader: string): void {
 
   validateCustomHeader(clientHostHeader, "clientHostHeader");
   if (config.vpcOrigin) {
+    validateVpcOriginEndpointName(config.vpcOrigin.endpointName);
     const portOptions: ReadonlyArray<readonly [string, number | undefined]> =
       config.vpcOrigin.type === "alb-vpc"
         ? [
@@ -1371,6 +1372,17 @@ function validateCustomHeader(header: string, configKey: string): void {
       `${configKey} must not use the ${FORWARDED_HEADER_PREFIX} or ${RESERVED_HEADER_PREFIX} prefix`,
       "CONFIG_INVALID",
       configKey
+    );
+  }
+}
+
+function validateVpcOriginEndpointName(endpointName: string | undefined): void {
+  if (endpointName === undefined) return;
+  if (!/^[A-Za-z0-9_-]+$/.test(endpointName)) {
+    throw new ConfigError(
+      "vpcOrigin.endpointName must be non-empty and contain only letters, numbers, hyphens, or underscores",
+      "CONFIG_INVALID",
+      "vpcOrigin.endpointName"
     );
   }
 }

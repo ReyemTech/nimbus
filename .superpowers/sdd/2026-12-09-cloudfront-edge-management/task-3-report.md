@@ -61,3 +61,23 @@ Result: **3 failed, 128 passed**. The new tests exposed both hostname slug colli
 ### Fixes and adoption names
 
 Added `vpcOrigin.endpointName` and per-distribution `originId` physical-name overrides while preserving their existing derived defaults and all Pulumi logical names. CAC-1 adoption must supply the already-deployed values: VPC Origin endpoint `reyemtech-public-signudoc-vpc-origin` (or `${clusterName}-signudoc-vpc-origin`) and distribution origin ID `signudoc-cac-1-traefik-origin`; omitting either retains the Nimbus-derived default and may cause an unexpected CloudFront update. Added pre-registration collision checks across primary and alias hostname slugs, plus caller tags on VPC Origins.
+
+## Endpoint-name validation follow-up
+
+### RED
+
+Command: `npm test -- --run tests/unit/cloudfront.test.ts`
+
+Result: **3 failed, 133 passed**. The tests showed invalid explicit characters were accepted and valid explicit names over 64 characters were rejected.
+
+### GREEN
+
+- `npm test -- --run tests/unit/cloudfront.test.ts` — **136 passed**.
+- `npm run typecheck` — passed.
+- `npx eslint src/aws/cloudfront.ts tests/unit/cloudfront.test.ts` — passed.
+- `npx prettier --check src/aws/cloudfront.ts tests/unit/cloudfront.test.ts` — passed.
+- `git diff --check` — passed.
+
+### Fix
+
+Explicit `vpcOrigin.endpointName` values must be non-empty and use ASCII letters, digits, hyphens, or underscores, and are passed to CloudFront unchanged. The existing derived default still truncates to 64 characters for compatibility. Explicit names longer than 64 are accepted because the VPC Origin API docs do not establish that limit; the CloudFront Function limit applies to a different resource.

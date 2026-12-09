@@ -10,7 +10,14 @@ import {
   DescribeListenersCommand,
   ElasticLoadBalancingV2Client,
 } from "@aws-sdk/client-elastic-load-balancing-v2";
-import type { ICdn, ICdnConfig } from "../cdn";
+import type {
+  ICdn,
+  ICdnConfig,
+  IEdgeDistributionConfig,
+  IEdgeNativeCertificate,
+  IEdgeNativeDnsRecords,
+  IEdgeRoute53ZoneConfig,
+} from "../cdn";
 import { ConfigError, resolveCloudTarget } from "../types";
 
 const DEFAULT_CLIENT_HOST_HEADER = "X-Reyem-Client-Host";
@@ -64,6 +71,30 @@ const UNAVAILABLE_AZ_IDS: Readonly<Record<string, string>> = {
   "ca-central-1": "cac1-az3",
 };
 
+type DnsRecordType = "A" | "AAAA";
+
+interface IAliasPlan extends IEdgeRoute53ZoneConfig {
+  readonly hostname: string;
+  readonly recordTypes: ReadonlyArray<DnsRecordType>;
+  readonly protect?: boolean;
+}
+
+interface ICertificateValidationPlan {
+  readonly domains: string[];
+  readonly zoneKey: string;
+  readonly zone: IEdgeRoute53ZoneConfig;
+  readonly resourceName?: string;
+}
+
+interface IManagedCertificatePlan {
+  readonly domainName: string;
+  readonly subjectAlternativeNames: string[];
+  readonly validationRecords: ReadonlyMap<string, ICertificateValidationPlan>;
+  readonly protect?: boolean;
+}
+
+type ViewerCertificatePlan = { readonly arn: pulumi.Input<string> } | IManagedCertificatePlan;
+
 interface IVpcOriginResources {
   readonly resource: aws.cloudfront.VpcOrigin;
   readonly originDnsName: pulumi.Output<string>;
@@ -109,6 +140,21 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
 
   validateConfig(config, clientHostHeader);
   const originAuthHeader = resolveOriginAuthHeader(config, clientHostHeader);
+  const distributionPlans = config.distributions.map((distribution) => {
+    const hostnames = [distribution.hostname, ...(distribution.aliases ?? [])];
+    return {
+      distribution,
+      hostnames,
+      certificate: planViewerCertificate(config, distribution, hostnames),
+      aliasRecords: hostnames
+        .map((hostname) => planAliasRecords(config, distribution, hostname))
+        .filter((plan) => plan !== undefined),
+      originRequestPolicy: validateDistributionPolicies(
+        distribution,
+        config.vpcOrigin !== undefined
+      ),
+    };
+  });
 
   const cloudFrontProvider = config.providers?.cloudFront;
   const cloudFrontOptions = cloudFrontProvider ? { provider: cloudFrontProvider } : undefined;
@@ -143,15 +189,37 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
     cloudFrontOptions
   );
 
-  const createdDistributions = config.distributions.map((distribution) => {
+  const createdDistributions = distributionPlans.map((plan) => {
+    const { distribution, hostnames } = plan;
     const resourceName = `${name}-${toResourceName(distribution.hostname)}`;
     const originId = `${resourceName}-origin`;
-    const aliases = [distribution.hostname, ...(distribution.aliases ?? [])];
+    const certificate = createViewerCertificate(
+      resourceName,
+      distribution,
+      config,
+      plan.certificate
+    );
+    const defaultOriginRequestPolicy = plan.originRequestPolicy
+      ? new aws.cloudfront.OriginRequestPolicy(
+          distribution.resourceNames?.originRequestPolicy ?? `${resourceName}-origin-request`,
+          plan.originRequestPolicy,
+          cloudFrontOptions
+        )
+      : originRequestPolicy;
+    const defaultResponseHeadersPolicy = distribution.responseHeadersPolicy
+      ? new aws.cloudfront.ResponseHeadersPolicy(
+          distribution.resourceNames?.responseHeadersPolicy ?? `${resourceName}-response-headers`,
+          distribution.responseHeadersPolicy,
+          cloudFrontOptions
+        )
+      : undefined;
     const defaultCachePolicyId =
       distribution.cachePolicyId ??
       (vpcOrigin ? MANAGED_CACHING_DISABLED_POLICY_ID : MANAGED_CACHING_OPTIMIZED_POLICY_ID);
     const defaultOriginRequestPolicyId =
-      distribution.originRequestPolicyId ?? originRequestPolicy.id;
+      distribution.originRequestPolicyId ?? defaultOriginRequestPolicy.id;
+    const defaultResponseHeadersPolicyId =
+      distribution.responseHeadersPolicyId ?? defaultResponseHeadersPolicy?.id;
     const defaultAllowedMethods = distribution.allowedMethods ?? DEFAULT_ALLOWED_METHODS;
     const defaultCachedMethods = distribution.cachedMethods ?? DEFAULT_CACHED_METHODS;
     const defaultViewerProtocolPolicy = distribution.viewerProtocolPolicy ?? "redirect-to-https";
@@ -171,7 +239,7 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
     const resource = new aws.cloudfront.Distribution(
       distribution.resourceNames?.distribution ?? resourceName,
       {
-        aliases,
+        aliases: hostnames,
         enabled: true,
         isIpv6Enabled: true,
         origins: [
@@ -196,6 +264,7 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
           cachedMethods: [...defaultCachedMethods],
           cachePolicyId: defaultCachePolicyId,
           originRequestPolicyId: defaultOriginRequestPolicyId,
+          responseHeadersPolicyId: defaultResponseHeadersPolicyId,
           targetOriginId: originId,
           viewerProtocolPolicy: defaultViewerProtocolPolicy,
           functionAssociations: privateClientHostFunctionAssociations,
@@ -214,7 +283,7 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
         restrictions: { geoRestriction: { restrictionType: "none" } },
         webAclId: config.webAclArn,
         viewerCertificate: {
-          acmCertificateArn: distribution.certificateArn,
+          acmCertificateArn: certificate.arn,
           minimumProtocolVersion: "TLSv1.2_2021",
           sslSupportMethod: "sni-only",
         },
@@ -227,56 +296,355 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
       }
     );
 
-    return [aliases, resource.domainName] as const;
+    return {
+      hostname: distribution.hostname,
+      hostnames,
+      resource,
+      certificate,
+      aliasRecords: plan.aliasRecords.map(
+        (alias) =>
+          [
+            alias.hostname,
+            createAliasRecords(name, alias, distribution, resource.domainName),
+          ] as const
+      ),
+      policies: {
+        originRequestPolicy:
+          distribution.originRequestPolicyId === undefined ? defaultOriginRequestPolicy : undefined,
+        responseHeadersPolicy: defaultResponseHeadersPolicy,
+      },
+    };
   });
-  const distributions = Object.fromEntries(
-    createdDistributions.flatMap(([hosts, domainName]) =>
-      hosts.map((hostname) => [hostname, domainName])
+
+  const nativeDistributions = Object.fromEntries(
+    createdDistributions.flatMap(({ hostnames, resource }) =>
+      hostnames.map((hostname) => [hostname, resource])
     )
   );
-
-  const aliases = Object.fromEntries(
-    config.distributions.flatMap((distribution) => {
-      const cloudFrontDistribution = distributions[distribution.hostname];
-      if (!cloudFrontDistribution) {
-        throw new ConfigError(
-          `CloudFront distribution for "${distribution.hostname}" was not created`,
-          "CONFIG_INVALID",
-          "distributions"
-        );
-      }
-
-      return [distribution.hostname, ...(distribution.aliases ?? [])].map((hostname) => {
-        const aliasResourceName = `${name}-${toResourceName(hostname)}`;
-        const recordNames = distribution.resourceNames?.dnsRecords?.[hostname];
-        const a = createAliasRecord(
-          recordNames?.a ?? `${aliasResourceName}-a`,
-          hostname,
-          "A",
-          config.hostedZoneId,
-          cloudFrontDistribution,
-          config.providers?.route53
-        );
-        const aaaa = createAliasRecord(
-          recordNames?.aaaa ?? `${aliasResourceName}-aaaa`,
-          hostname,
-          "AAAA",
-          config.hostedZoneId,
-          cloudFrontDistribution,
-          config.providers?.route53
-        );
-        return [hostname, { a: a.fqdn, aaaa: aaaa.fqdn }];
-      });
-    })
+  const nativeDnsRecords = Object.fromEntries(
+    createdDistributions.flatMap(({ aliasRecords }) => aliasRecords)
   );
 
   return {
     name,
     cloud: target,
-    distributions,
-    aliases,
+    distributions: Object.fromEntries(
+      Object.entries(nativeDistributions).map(([hostname, resource]) => [
+        hostname,
+        resource.domainName,
+      ])
+    ),
+    aliases: Object.fromEntries(
+      Object.entries(nativeDnsRecords).map(([hostname, { a, aaaa }]) => [
+        hostname,
+        { ...(a && { a: a.fqdn }), ...(aaaa && { aaaa: aaaa.fqdn }) },
+      ])
+    ),
     nativeResource: originRequestPolicy,
+    nativeDistributions,
+    nativeCertificates: Object.fromEntries(
+      createdDistributions.map(({ hostname, certificate }) => [hostname, certificate])
+    ),
+    nativeDnsRecords,
+    nativePolicies: Object.fromEntries(
+      createdDistributions.map(({ hostname, policies }) => [hostname, policies])
+    ),
   };
+}
+
+function planViewerCertificate(
+  config: ICdnConfig,
+  distribution: IEdgeDistributionConfig,
+  hostnames: ReadonlyArray<string>
+): ViewerCertificatePlan {
+  const { certificateArn, managedCertificate } = distribution;
+  if (certificateArn !== undefined && !managedCertificate) return { arn: certificateArn };
+  if (certificateArn !== undefined || !managedCertificate) {
+    throw new ConfigError(
+      `Distribution "${distribution.hostname}" requires exactly one of certificateArn or managedCertificate`,
+      "CONFIG_INVALID",
+      "distributions"
+    );
+  }
+
+  const domainName = managedCertificate.primaryDomain ?? distribution.hostname;
+  const subjectAlternativeNames = [
+    ...new Set(managedCertificate.subjectAlternativeNames ?? distribution.aliases),
+  ].filter((name) => name !== domainName);
+  const domains = [domainName, ...subjectAlternativeNames];
+  const uncovered = hostnames.find(
+    (hostname) =>
+      !domains.some(
+        (domain) =>
+          domain === hostname ||
+          (domain.startsWith("*.") &&
+            hostname.includes(".") &&
+            hostname.slice(hostname.indexOf(".") + 1) === domain.slice(2))
+      )
+  );
+  if (uncovered) {
+    throw new ConfigError(
+      `Managed certificate does not cover CloudFront hostname "${uncovered}"`,
+      "CONFIG_INVALID",
+      "managedCertificate.subjectAlternativeNames"
+    );
+  }
+
+  const validationRecords = new Map<string, ICertificateValidationPlan>();
+  for (const domain of domains) {
+    const zoneKey = Object.hasOwn(managedCertificate.validationZones, domain)
+      ? managedCertificate.validationZones[domain]
+      : undefined;
+    if (!zoneKey) {
+      throw new ConfigError(
+        `managedCertificate.validationZones requires a Route 53 zone key for "${domain}"`,
+        "CONFIG_MISSING",
+        "managedCertificate.validationZones"
+      );
+    }
+    const zone = resolveRoute53Zone(config, zoneKey, "managedCertificate.validationZones");
+    const resourceName = distribution.resourceNames?.certificateValidationRecords?.[domain];
+    // ACM publishes the same CNAME for a wildcard and its base domain.
+    const recordDomain = validationRecordDomain(domain);
+    const existing = validationRecords.get(recordDomain);
+    if (
+      existing &&
+      (existing.zoneKey !== zoneKey ||
+        (resourceName !== undefined &&
+          existing.resourceName !== undefined &&
+          resourceName !== existing.resourceName))
+    ) {
+      throw new ConfigError(
+        `Wildcard and base domain "${recordDomain}" must share a validationZones key and logical record name`,
+        "CONFIG_INVALID",
+        "managedCertificate.validationZones"
+      );
+    }
+    validationRecords.set(recordDomain, {
+      domains: [...(existing?.domains ?? []), domain],
+      resourceName: resourceName ?? existing?.resourceName,
+      zoneKey,
+      zone,
+    });
+  }
+
+  return {
+    domainName,
+    subjectAlternativeNames,
+    validationRecords,
+    protect: managedCertificate.protect,
+  };
+}
+
+function createViewerCertificate(
+  resourceName: string,
+  distribution: IEdgeDistributionConfig,
+  config: ICdnConfig,
+  plan: ViewerCertificatePlan
+): IEdgeNativeCertificate {
+  if ("arn" in plan) return plan;
+
+  const acmOptions = { provider: config.providers?.cloudFront, protect: plan.protect };
+  const certificate = new aws.acm.Certificate(
+    distribution.resourceNames?.managedCertificate ?? `${resourceName}-certificate`,
+    {
+      domainName: plan.domainName,
+      subjectAlternativeNames: plan.subjectAlternativeNames,
+      validationMethod: "DNS",
+      region: "us-east-1",
+      tags: config.tags,
+    },
+    acmOptions
+  );
+  const records = [...plan.validationRecords].map(([domain, recordPlan]) => {
+    const validation = certificate.domainValidationOptions.apply((options) => {
+      const option = options.find(
+        (candidate) => validationRecordDomain(candidate.domainName) === domain
+      );
+      if (!option) {
+        throw new ConfigError(
+          `ACM did not return DNS validation data for "${domain}"`,
+          "CONFIG_INVALID",
+          "managedCertificate.validationZones"
+        );
+      }
+      return option;
+    });
+    const record = new aws.route53.Record(
+      recordPlan.resourceName ?? `${resourceName}-certificate-dns-${toResourceName(domain)}`,
+      {
+        zoneId: recordPlan.zone.hostedZoneId,
+        name: validation.apply((option) => option.resourceRecordName),
+        type: "CNAME",
+        records: [validation.apply((option) => option.resourceRecordValue)],
+        ttl: 60,
+      },
+      {
+        provider: recordPlan.zone.provider ?? config.providers?.route53,
+        protect: plan.protect,
+      }
+    );
+    return { domains: recordPlan.domains, record };
+  });
+  const validation = new aws.acm.CertificateValidation(
+    distribution.resourceNames?.certificateValidation ?? `${resourceName}-certificate-validation`,
+    {
+      certificateArn: certificate.arn,
+      region: "us-east-1",
+      validationRecordFqdns: records.map(({ record }) => record.fqdn),
+    },
+    { ...acmOptions, dependsOn: records.map(({ record }) => record) }
+  );
+  return {
+    arn: validation.certificateArn,
+    certificate,
+    validation,
+    validationRecords: Object.fromEntries(
+      records.flatMap(({ domains, record }) => domains.map((domain) => [domain, record]))
+    ),
+  };
+}
+
+function validationRecordDomain(domain: string): string {
+  return domain.replace(/^\*\./, "");
+}
+
+function planAliasRecords(
+  config: ICdnConfig,
+  distribution: IEdgeDistributionConfig,
+  hostname: string
+): IAliasPlan | undefined {
+  const dns = distribution.dns;
+  const hostDns = dns?.records?.[hostname];
+  const publish = hostDns?.publish ?? dns?.publish ?? true;
+  const recordTypes = [
+    ...new Set<DnsRecordType>(hostDns?.recordTypes ?? dns?.recordTypes ?? ["A", "AAAA"]),
+  ];
+  if (!publish || recordTypes.length === 0) return undefined;
+
+  const explicitZone =
+    hostDns?.zoneKey !== undefined || hostDns?.hostedZoneId !== undefined ? hostDns : dns;
+  const configKey = `distributions.${distribution.hostname}.dns`;
+  if (explicitZone?.zoneKey !== undefined && explicitZone.hostedZoneId !== undefined) {
+    throw new ConfigError(
+      `DNS for "${hostname}" must supply either zoneKey or hostedZoneId`,
+      "CONFIG_INVALID",
+      configKey
+    );
+  }
+  const zone =
+    explicitZone?.zoneKey === undefined
+      ? undefined
+      : resolveRoute53Zone(config, explicitZone.zoneKey, configKey);
+  const hostedZoneId = zone?.hostedZoneId ?? explicitZone?.hostedZoneId ?? config.hostedZoneId;
+  if (!hostedZoneId) {
+    throw new ConfigError(
+      `DNS publication for "${hostname}" requires a hostedZoneId or zoneKey`,
+      "CONFIG_MISSING",
+      configKey
+    );
+  }
+  return {
+    hostname,
+    hostedZoneId,
+    provider: hostDns?.provider ?? dns?.provider ?? zone?.provider ?? config.providers?.route53,
+    protect: hostDns?.protect ?? dns?.protect,
+    recordTypes,
+  };
+}
+
+function resolveRoute53Zone(
+  config: ICdnConfig,
+  zoneKey: string,
+  configKey: string
+): IEdgeRoute53ZoneConfig {
+  const zone =
+    config.route53Zones && Object.hasOwn(config.route53Zones, zoneKey)
+      ? config.route53Zones[zoneKey]
+      : undefined;
+  if (!zone?.hostedZoneId) {
+    throw new ConfigError(
+      `Route 53 zone key "${zoneKey}" must identify a configured zone with a hostedZoneId`,
+      "CONFIG_INVALID",
+      configKey
+    );
+  }
+  return zone;
+}
+
+function createAliasRecords(
+  name: string,
+  plan: IAliasPlan,
+  distribution: IEdgeDistributionConfig,
+  domainName: pulumi.Input<string>
+): IEdgeNativeDnsRecords {
+  const aliasName = `${name}-${toResourceName(plan.hostname)}`;
+  const recordNames = distribution.resourceNames?.dnsRecords?.[plan.hostname];
+  const options =
+    plan.protect !== undefined || plan.provider
+      ? { provider: plan.provider, protect: plan.protect }
+      : undefined;
+  return Object.fromEntries(
+    plan.recordTypes.map((type) => {
+      const family = type === "A" ? "a" : "aaaa";
+      return [
+        family,
+        createAliasRecord(
+          recordNames?.[family] ?? `${aliasName}-${family}`,
+          plan.hostname,
+          type,
+          plan.hostedZoneId,
+          domainName,
+          options
+        ),
+      ];
+    })
+  );
+}
+
+function validateDistributionPolicies(
+  distribution: IEdgeDistributionConfig,
+  privateOrigin: boolean
+): IEdgeDistributionConfig["originRequestPolicy"] {
+  const {
+    originRequestPolicy,
+    originRequestPolicyId,
+    responseHeadersPolicy,
+    responseHeadersPolicyId,
+  } = distribution;
+  if (originRequestPolicy && originRequestPolicyId !== undefined) {
+    throw new ConfigError(
+      "originRequestPolicy and originRequestPolicyId are mutually exclusive",
+      "CONFIG_INVALID",
+      "originRequestPolicy"
+    );
+  }
+  if (responseHeadersPolicy && responseHeadersPolicyId !== undefined) {
+    throw new ConfigError(
+      "responseHeadersPolicy and responseHeadersPolicyId are mutually exclusive",
+      "CONFIG_INVALID",
+      "responseHeadersPolicy"
+    );
+  }
+  if (!privateOrigin || !originRequestPolicy) return originRequestPolicy;
+
+  const headersConfig = pulumi.output(originRequestPolicy.headersConfig).apply((headers) => {
+    const listsHost = headers.headers?.items?.some((header) => header.toLowerCase() === "host");
+    const forwardsHost =
+      headers.headerBehavior === "allViewer" ||
+      headers.headerBehavior === "allViewerAndWhitelistCloudFront" ||
+      (headers.headerBehavior === "whitelist" && listsHost) ||
+      (headers.headerBehavior === "allExcept" && !listsHost);
+    if (!forwardsHost) {
+      throw new ConfigError(
+        "A private CloudFront origin requires originRequestPolicy to forward the viewer Host header",
+        "CONFIG_INVALID",
+        "originRequestPolicy.headersConfig"
+      );
+    }
+    return headers;
+  });
+  return { ...originRequestPolicy, headersConfig };
 }
 
 function createVpcOrigin(
@@ -630,10 +998,10 @@ function validateVpcOriginLoadBalancer(
 function createAliasRecord(
   resourceName: string,
   hostname: string,
-  type: "A" | "AAAA",
+  type: DnsRecordType,
   zoneId: pulumi.Input<string>,
   distributionDomainName: pulumi.Input<string>,
-  provider?: aws.Provider
+  options?: pulumi.CustomResourceOptions
 ): aws.route53.Record {
   return new aws.route53.Record(
     resourceName,
@@ -649,7 +1017,7 @@ function createAliasRecord(
         },
       ],
     },
-    provider ? { provider } : undefined
+    options
   );
 }
 

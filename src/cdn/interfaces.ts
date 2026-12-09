@@ -85,6 +85,42 @@ export interface IEdgeProviders {
   readonly route53?: aws.Provider;
 }
 
+/** An authoritative Route 53 zone and its optional account-specific provider. */
+export interface IEdgeRoute53ZoneConfig {
+  readonly hostedZoneId: pulumi.Input<string>;
+  readonly provider?: aws.Provider;
+}
+
+/** Publication settings for a primary or alias hostname. */
+export interface IEdgeDnsRecordConfig {
+  /** A direct zone ID, in place of a route53Zones key. */
+  readonly hostedZoneId?: pulumi.Input<string>;
+  /** The key of an authoritative zone in route53Zones. */
+  readonly zoneKey?: string;
+  readonly provider?: aws.Provider;
+  /** Publish alias records for this hostname. Defaults to true. */
+  readonly publish?: boolean;
+  /** Address families to publish. Defaults to A and AAAA. */
+  readonly recordTypes?: ReadonlyArray<"A" | "AAAA">;
+  readonly protect?: boolean;
+}
+
+/** Default publication settings for a distribution and overrides keyed by hostname. */
+export interface IEdgeDistributionDnsConfig extends IEdgeDnsRecordConfig {
+  readonly records?: Readonly<Record<string, IEdgeDnsRecordConfig>>;
+}
+
+/** A DNS-validated ACM certificate created in us-east-1. */
+export interface IEdgeManagedCertificateConfig {
+  /** Defaults to the primary CloudFront hostname. */
+  readonly primaryDomain?: string;
+  /** Defaults to CloudFront aliases. */
+  readonly subjectAlternativeNames?: ReadonlyArray<string>;
+  /** Maps each certificate domain to an authoritative zone key in route53Zones. */
+  readonly validationZones: Readonly<Record<string, string>>;
+  readonly protect?: boolean;
+}
+
 /** Pulumi logical names for resources shared across distributions. */
 export interface IEdgeResourceNames {
   readonly vpcOrigin?: string;
@@ -98,6 +134,10 @@ export interface IEdgeDistributionResourceNames {
   readonly clientIpFunction?: string;
   readonly responseHeadersPolicy?: string;
   readonly originRequestPolicy?: string;
+  readonly managedCertificate?: string;
+  readonly certificateValidation?: string;
+  /** Logical names for ACM DNS validation records, keyed by certificate domain. */
+  readonly certificateValidationRecords?: Readonly<Record<string, string>>;
   readonly dnsRecords?: Readonly<Record<string, { readonly a: string; readonly aaaa: string }>>;
 }
 
@@ -107,8 +147,12 @@ export interface IEdgeDistributionConfig {
   readonly hostname: string;
   /** HTTPS public custom-origin hostname, normally the cluster-only origin hostname. */
   readonly originDomainName?: string;
-  /** ACM certificate ARN for the public hostname. */
-  readonly certificateArn: pulumi.Input<string>;
+  /** Existing ACM certificate ARN. Supply either this or managedCertificate. */
+  readonly certificateArn?: pulumi.Input<string>;
+  /** Create an ACM certificate and its Route 53 validation records. */
+  readonly managedCertificate?: IEdgeManagedCertificateConfig;
+  /** Configure alias publication for this distribution and its hostnames. */
+  readonly dns?: IEdgeDistributionDnsConfig;
   /** Overrides for stack-root Pulumi logical names. */
   readonly resourceNames?: IEdgeDistributionResourceNames;
   /** Pulumi protection for this distribution. */
@@ -117,8 +161,14 @@ export interface IEdgeDistributionConfig {
   readonly aliases?: ReadonlyArray<string>;
   /** Optional default cache policy. Defaults vary by origin type. */
   readonly cachePolicyId?: pulumi.Input<string>;
-  /** Optional default origin request policy. Defaults vary by origin type. */
+  /** Optional existing default origin request policy. Defaults vary by origin type. */
   readonly originRequestPolicyId?: pulumi.Input<string>;
+  /** Create a default origin request policy. Private origins require viewer Host forwarding. */
+  readonly originRequestPolicy?: Omit<aws.cloudfront.OriginRequestPolicyArgs, "name">;
+  /** Optional existing default response headers policy. */
+  readonly responseHeadersPolicyId?: pulumi.Input<string>;
+  /** Create a default response headers policy. */
+  readonly responseHeadersPolicy?: Omit<aws.cloudfront.ResponseHeadersPolicyArgs, "name">;
   /** Optional allowed viewer methods. */
   readonly allowedMethods?: ReadonlyArray<CloudFrontAllowedMethod>;
   /** Optional methods CloudFront may cache. */
@@ -133,8 +183,10 @@ export interface IEdgeDistributionConfig {
 export interface ICdnConfig {
   /** Cloud provider target. CloudFront is currently AWS-only. */
   readonly cloud: CloudArg;
-  /** Route 53 public hosted zone ID for the distribution aliases. */
-  readonly hostedZoneId: pulumi.Input<string>;
+  /** Legacy fallback Route 53 public hosted zone ID for published aliases. */
+  readonly hostedZoneId?: pulumi.Input<string>;
+  /** Authoritative zones for ACM validation and distribution aliases. */
+  readonly route53Zones?: Readonly<Record<string, IEdgeRoute53ZoneConfig>>;
   /** AWS providers used for edge resources, regional origin reads, and DNS writes. */
   readonly providers?: IEdgeProviders;
   /** Optional global WAF web ACL ARN associated with every distribution. */
@@ -155,16 +207,36 @@ export interface ICdnConfig {
   readonly clientHostHeader?: string;
   /** One distribution is created for every listed hostname. */
   readonly distributions: ReadonlyArray<IEdgeDistributionConfig>;
-  /** Tags applied to every CloudFront distribution. */
+  /** Tags applied to supported CloudFront and ACM resources. */
   readonly tags?: Readonly<Record<string, string>>;
 }
 
 /** Route 53 alias records for one public CloudFront hostname. */
 export interface IEdgeAliasRecords {
   /** IPv4 Route 53 alias record FQDN. */
-  readonly a: pulumi.Output<string>;
+  readonly a?: pulumi.Output<string>;
   /** IPv6 Route 53 alias record FQDN. */
-  readonly aaaa: pulumi.Output<string>;
+  readonly aaaa?: pulumi.Output<string>;
+}
+
+/** Native resources for published IPv4 and IPv6 aliases. */
+export interface IEdgeNativeDnsRecords {
+  readonly a?: aws.route53.Record;
+  readonly aaaa?: aws.route53.Record;
+}
+
+/** The viewer certificate selected for a distribution and its managed resources, if any. */
+export interface IEdgeNativeCertificate {
+  readonly arn: pulumi.Input<string>;
+  readonly certificate?: aws.acm.Certificate;
+  readonly validation?: aws.acm.CertificateValidation;
+  readonly validationRecords?: Readonly<Record<string, aws.route53.Record>>;
+}
+
+/** Nimbus-managed policies attached to a distribution's default behavior. */
+export interface IEdgeNativePolicies {
+  readonly originRequestPolicy?: aws.cloudfront.OriginRequestPolicy;
+  readonly responseHeadersPolicy?: aws.cloudfront.ResponseHeadersPolicy;
 }
 
 /** A provisioned trusted-edge CDN. */
@@ -177,6 +249,14 @@ export interface ICdn {
   readonly distributions: Readonly<Record<string, pulumi.Output<string>>>;
   /** Route 53 public aliases keyed by hostname. */
   readonly aliases: Readonly<Record<string, IEdgeAliasRecords>>;
+  /** Native distributions keyed by every primary and alias hostname. */
+  readonly nativeDistributions?: Readonly<Record<string, aws.cloudfront.Distribution>>;
+  /** Certificate handles keyed by primary hostname. */
+  readonly nativeCertificates?: Readonly<Record<string, IEdgeNativeCertificate>>;
+  /** Published alias record handles keyed by hostname. */
+  readonly nativeDnsRecords?: Readonly<Record<string, IEdgeNativeDnsRecords>>;
+  /** Managed default policies keyed by primary hostname. */
+  readonly nativePolicies?: Readonly<Record<string, IEdgeNativePolicies>>;
   /** Escape hatch: the shared CloudFront origin request policy. */
   readonly nativeResource: pulumi.Resource;
 }

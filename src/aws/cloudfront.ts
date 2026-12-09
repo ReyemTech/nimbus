@@ -27,6 +27,39 @@ const MANAGED_CACHING_OPTIMIZED_POLICY_ID = "658327ea-f89d-4fab-a63d-7e88639e58f
 const MANAGED_CACHING_DISABLED_POLICY_ID = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad";
 const DEFAULT_ALLOWED_METHODS = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"];
 const DEFAULT_CACHED_METHODS = ["GET", "HEAD"];
+const ORIGIN_REQUEST_POLICY_MAX_HEADERS = 10;
+const VIEWER_REQUEST_DISALLOWED_HEADERS = new Set([
+  "connection",
+  "expect",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "proxy-connection",
+  "trailer",
+  "upgrade",
+  "x-amzn-auth",
+  "x-amzn-cf-billing",
+  "x-amzn-cf-id",
+  "x-amzn-cf-xff",
+  "x-amzn-errortype",
+  "x-amzn-fle-profile",
+  "x-amzn-header-count",
+  "x-amzn-header-order",
+  "x-amzn-lambda-integration-tag",
+  "x-amzn-requestid",
+  "x-cache",
+  "x-forwarded-proto",
+  "x-real-ip",
+  "cloudfront-viewer-cert-pem",
+  "client-cert",
+  "client-cert-chain",
+  "cdn-loop",
+  "content-length",
+  "host",
+  "transfer-encoding",
+  "via",
+]);
+const VIEWER_REQUEST_DISALLOWED_PREFIXES = ["x-accel-", "x-amz-cf-", "x-edge-", "x-forwarded-"];
 const VPC_ORIGIN_MANAGED_SECURITY_GROUP = "CloudFront-VPCOrigins-Service-SG";
 const VPC_ORIGIN_SUPPORTED_REGIONS = new Set([
   "us-east-1",
@@ -167,7 +200,7 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
       ? new aws.cloudfront.Function(
           config.resourceNames?.clientHostFunction ?? `${name}-client-host`,
           {
-            name: `${name}-client-host`,
+            name: toCloudFrontFunctionName(`${name}-client-host`),
             runtime: "cloudfront-js-2.0",
             publish: true,
             comment: "Bind the trusted client-host header to the viewer Host",
@@ -231,7 +264,7 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
       ? new aws.cloudfront.Function(
           distribution.resourceNames?.clientIpFunction ?? `${resourceName}-viewer-ip`,
           {
-            name: `${resourceName}-viewer-ip`,
+            name: toCloudFrontFunctionName(`${resourceName}-viewer-ip`),
             runtime: "cloudfront-js-2.0",
             publish: true,
             comment: "Set the configured viewer IP request header",
@@ -296,7 +329,8 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
                 prepareOriginRequestPolicy(
                   behavior.originRequestPolicy,
                   vpcOrigin !== undefined,
-                  distribution.viewerIpHeader
+                  distribution.viewerIpHeader,
+                  `orderedCacheBehaviors.${index}.originRequestPolicy.headersConfig`
                 ),
                 cloudFrontOptions
               )
@@ -722,7 +756,8 @@ function validateDistributionPolicies(
 function prepareOriginRequestPolicy(
   originRequestPolicy: NonNullable<IEdgeDistributionConfig["originRequestPolicy"]>,
   privateOrigin: boolean,
-  viewerIpHeader?: string
+  viewerIpHeader?: string,
+  configKey = "originRequestPolicy.headersConfig"
 ): NonNullable<IEdgeDistributionConfig["originRequestPolicy"]> {
   if (!privateOrigin && !viewerIpHeader) return originRequestPolicy;
   const headersConfig = pulumi.output(originRequestPolicy.headersConfig).apply((headers) => {
@@ -746,7 +781,16 @@ function prepareOriginRequestPolicy(
     if (headers.headerBehavior === "none") {
       return { headerBehavior: "whitelist", headers: { items: [viewerIpHeader] } };
     }
-    if (headers.headerBehavior === "whitelist" && !hasIp) items.push(viewerIpHeader);
+    if (headers.headerBehavior === "whitelist" && !hasIp) {
+      if (items.length >= ORIGIN_REQUEST_POLICY_MAX_HEADERS) {
+        throw new ConfigError(
+          `Adding viewerIpHeader would exceed CloudFront's ${ORIGIN_REQUEST_POLICY_MAX_HEADERS}-header limit`,
+          "CONFIG_INVALID",
+          `${configKey}.headers.items`
+        );
+      }
+      items.push(viewerIpHeader);
+    }
     if (headers.headerBehavior === "allExcept" && hasIp) {
       return {
         ...headers,
@@ -1334,13 +1378,8 @@ function validateViewerIpHeader(
     );
   }
   if (
-    normalized.startsWith("x-forwarded-") ||
-    normalized.startsWith("x-edge-") ||
-    normalized.startsWith("x-amz-") ||
-    normalized.startsWith("cloudfront-") ||
-    ["host", "accept-encoding", "content-length", "transfer-encoding", "via"].includes(
-      normalized
-    ) ||
+    VIEWER_REQUEST_DISALLOWED_HEADERS.has(normalized) ||
+    VIEWER_REQUEST_DISALLOWED_PREFIXES.some((prefix) => normalized.startsWith(prefix)) ||
     normalized === clientHostHeader.toLowerCase() ||
     (originAuthHeader !== undefined && normalized === originAuthHeader.toLowerCase())
   ) {
@@ -1350,6 +1389,21 @@ function validateViewerIpHeader(
       "viewerIpHeader"
     );
   }
+}
+
+function toCloudFrontFunctionName(candidate: string): string {
+  if (/^[a-zA-Z0-9_-]{1,64}$/.test(candidate)) return candidate;
+
+  const sanitized = candidate.replace(/[^a-zA-Z0-9_-]/g, "-").replace(/^-+/, "") || "nimbus";
+  if (sanitized.length <= 64) return sanitized;
+
+  let hash = 2166136261;
+  for (const character of candidate) {
+    hash ^= character.charCodeAt(0);
+    hash = Math.imul(hash, 16777619);
+  }
+  const suffix = (hash >>> 0).toString(16).padStart(8, "0");
+  return `${sanitized.slice(0, 55)}-${suffix}`;
 }
 
 function toResourceName(hostname: string): string {

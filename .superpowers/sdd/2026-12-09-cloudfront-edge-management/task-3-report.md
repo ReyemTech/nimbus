@@ -19,3 +19,25 @@ Result: **4 failed, 83 passed**. The new assertions failed because ordered polic
 Added ordered-behavior policy definitions and IDs with typed-resource creation, precedence, and ID/object mutual exclusion. Added viewer-IP header injection from `event.viewer.ip`, behavior-wide association, header validation/collision checks, and policy forwarding for Nimbus-managed typed policies. Existing managed origin-request policy behavior forwards the injected header by its `allExcept Host` configuration. External origin-request policy IDs carry a caller-forwarding contract in the interface comments.
 
 Commit: `feat: configure CloudFront behavior policies`
+
+## Follow-up review fixes
+
+### RED
+
+Command: `npm test -- --run tests/unit/cloudfront.test.ts`
+
+Result: **6 failed, 87 passed**. The new regression cases reproduced the incomplete reserved-header validation, a whitelist that would exceed 10 headers, and an overlong physical CloudFront Function name.
+
+### GREEN
+
+- `npm test -- --run tests/unit/cloudfront.test.ts` — **128 passed**.
+- `npm run typecheck` — passed.
+- `npx eslint src/aws/cloudfront.ts tests/unit/cloudfront.test.ts` — passed.
+- `npx prettier --check src/aws/cloudfront.ts tests/unit/cloudfront.test.ts` — passed.
+- `git diff --check` — passed.
+
+### Fixes
+
+Validated the full current CloudFront Functions viewer-request disallowed/read-only header list and prefixes. Reject viewer-IP policy augmentation when a typed whitelist already has 10 headers, reporting the relevant policy setting path. Physical function names retain their current values when valid and within 64 characters; longer/invalid names use a sanitized prefix and deterministic hash while Pulumi logical names remain unchanged.
+
+AWS references: [CloudFront edge function header restrictions](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/edge-function-restrictions-all.html), [CloudFront quotas](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cloudfront-limits.html), and [CloudFormation CloudFront Function name constraints](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudfront-function.html).

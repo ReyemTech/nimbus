@@ -1018,21 +1018,95 @@ describe("createAwsCloudFront", () => {
     ).toHaveLength(1);
   });
 
-  it("rejects invalid and colliding viewer IP header names", () => {
-    for (const viewerIpHeader of [
-      "X-Forwarded-For",
-      "X-Reyem-Client-Host",
-      "X-Reyem-Origin-Trial",
-      "Bad Header",
-      "Content-Length",
-    ]) {
-      expect(() =>
-        createAwsCloudFront("prod", {
-          ...config,
-          distributions: [{ ...publicDistribution, viewerIpHeader }],
-        })
-      ).toThrow();
-    }
+  it.each([
+    "X-Forwarded-For",
+    "X-Reyem-Client-Host",
+    "X-Reyem-Origin-Trial",
+    "Bad Header",
+    "Content-Length",
+  ])("rejects invalid or colliding viewer IP header %s", (viewerIpHeader) => {
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        distributions: [{ ...publicDistribution, viewerIpHeader }],
+      })
+    ).toThrow();
+  });
+
+  it.each([
+    "Connection",
+    "Expect",
+    "Keep-Alive",
+    "Proxy-Authenticate",
+    "Proxy-Authorization",
+    "Proxy-Connection",
+    "Trailer",
+    "Upgrade",
+    "X-Accel-Buffering",
+    "X-Accel-Charset",
+    "X-Accel-Limit-Rate",
+    "X-Accel-Redirect",
+    "X-Amz-Cf-Anything",
+    "X-Amzn-Auth",
+    "X-Amzn-Cf-Billing",
+    "X-Amzn-Cf-Id",
+    "X-Amzn-Cf-Xff",
+    "X-Amzn-Errortype",
+    "X-Amzn-Fle-Profile",
+    "X-Amzn-Header-Count",
+    "X-Amzn-Header-Order",
+    "X-Amzn-Lambda-Integration-Tag",
+    "X-Amzn-RequestId",
+    "X-Cache",
+    "X-Edge-Custom",
+    "X-Forwarded-Proto",
+    "X-Real-IP",
+    "CloudFront-Viewer-Cert-PEM",
+    "Client-Cert",
+    "Client-Cert-Chain",
+    "CDN-Loop",
+    "Content-Length",
+    "Host",
+    "Transfer-Encoding",
+    "Via",
+  ])("rejects CloudFront-disallowed viewer IP header %s", (viewerIpHeader) => {
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        distributions: [{ ...publicDistribution, viewerIpHeader }],
+      })
+    ).toThrow(/reserved/);
+  });
+
+  it("rejects a viewer IP header that would exceed the origin policy header quota", () => {
+    const tenHeaders = Array.from({ length: 10 }, (_, index) => `Header-${index}`);
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        distributions: [
+          {
+            ...publicDistribution,
+            viewerIpHeader: "X-Reyem-Viewer-IP",
+            originRequestPolicy: {
+              ...typedOriginRequestPolicy,
+              headersConfig: { headerBehavior: "whitelist", headers: { items: tenHeaders } },
+            },
+          },
+        ],
+      })
+    ).toThrow(/10-header limit/);
+  });
+
+  it("keeps a long viewer-IP function name valid without changing its logical name", () => {
+    const stackName = "stack".repeat(9);
+    const hostname = `${"viewer".repeat(6)}.${"service".repeat(4)}.example.com`;
+    createAwsCloudFront(stackName, {
+      ...config,
+      distributions: [{ ...publicDistribution, hostname, viewerIpHeader: "X-Reyem-Viewer-IP" }],
+    });
+    const functionResource = cloudFrontFunctions[0];
+    expect(functionResource?.name).toBe(`${stackName}-${hostname.replaceAll(".", "-")}-viewer-ip`);
+    expect(functionResource?.args.name).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
   });
 
   it("rejects duplicate host aliases and cached methods outside allowed methods", () => {

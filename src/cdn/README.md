@@ -180,6 +180,10 @@ Origin physical name is `vpcOrigin.endpointName`; the CloudFront origin ID refer
 distribution and its behaviors is `distributions[].originId`. These identify different resources
 and must be matched independently. `tags` also applies to the managed VPC Origin.
 
+An explicit `vpcOrigin.endpointName` must be non-empty and contain only ASCII letters, digits,
+hyphens, or underscores. Nimbus passes an explicit value unchanged; it may exceed 64 characters.
+Only the omitted, derived default retains Nimbus's legacy 64-character truncation.
+
 ### Match existing logical names
 
 `resourceNames` maps directly to the name overrides in the API. For the legacy

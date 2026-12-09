@@ -9,6 +9,7 @@
 - Confirmed the API supports partial address-family name overrides, so A-only adoption does not require an invented AAAA name.
 - Follow-up: documented the distinct Pulumi VPC Origin logical name, CloudFront endpoint name, and distribution origin ID; added the current CAC-1 signudoc endpoint/origin values and slug-collision/tag notes.
 - Follow-up: clarified that Nimbus creates the CloudFront VPC Origin from the caller's ALB/NLB ARN and does not accept an existing CloudFront VPC Origin ID.
+- Follow-up: documented explicit VPC Origin endpoint-name validation and pass-through behavior separately from legacy truncation of the omitted derived default.
 
 ## API checks
 

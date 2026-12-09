@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import type * as pulumi from "@pulumi/pulumi";
+import * as pulumi from "@pulumi/pulumi";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockOutput = (val: unknown): any => ({
@@ -283,7 +283,7 @@ vi.mock("@pulumi/kubernetes", () => {
 // Mock @pulumi/pulumi
 vi.mock("@pulumi/pulumi", () => ({
   rootStackResource: {},
-  output: (val: unknown) => mockOutput(val),
+  output: vi.fn((val: unknown) => mockOutput(val)),
   all: (vals: unknown[]) => ({
     apply: (fn: (...args: unknown[]) => unknown) => mockOutput(fn(vals)),
   }),
@@ -330,7 +330,10 @@ beforeEach(() => {
 });
 
 describe("platform stack — Traefik CloudFront entrypoint", () => {
-  function deploy(traefik?: IPlatformStackConfig["traefik"], cluster = makeCluster("test")) {
+  function deployTraefikPorts(
+    traefik?: IPlatformStackConfig["traefik"],
+    cluster = makeCluster("test")
+  ) {
     createPlatformStack("test", {
       cluster,
       domain: "example.com",
@@ -339,6 +342,15 @@ describe("platform stack — Traefik CloudFront entrypoint", () => {
       certManager: { enabled: false },
     });
     return createdReleases.find((release) => release.name === "test-traefik")?.args.values.ports;
+  }
+
+  function deploy(...args: Parameters<typeof deployTraefikPorts>) {
+    let ports = deployTraefikPorts(...args);
+    ports?.apply?.((value: unknown) => {
+      ports = value;
+      return value;
+    });
+    return ports;
   }
 
   function trustedIPs(ports: ReturnType<typeof deploy>) {
@@ -431,6 +443,21 @@ describe("platform stack — Traefik CloudFront entrypoint", () => {
     }
   });
 
+  it.each(["::ffff:0:0/96", "0:0:0:0:0:FFFF:192.0.2.1/96"])(
+    "rejects mapped IPv4 trust-all CIDR %s in explicit and derived lists",
+    (cidr) => {
+      expect(() => deploy({ cloudFront: { enabled: true, trustedCidrs: [cidr] } })).toThrow(
+        /trust-all/
+      );
+      expect(() =>
+        deploy(
+          { cloudFront: { enabled: true } },
+          { ...makeCluster("test"), privateSubnetCidrs: mockOutput([cidr]) }
+        )
+      ).toThrow(/trust-all/);
+    }
+  );
+
   it("allows a custom CloudFront entrypoint port", () => {
     const ports = deploy({
       cloudFront: { enabled: true, port: 8443, trustedCidrs: ["10.0.1.0/24"] },
@@ -490,6 +517,48 @@ describe("platform stack — Traefik CloudFront entrypoint", () => {
     expect(trustedIPs(ports)).toEqual(["10.0.1.0/24"]);
     expect(ports.cloudfront.forwardedHeaders).not.toHaveProperty("insecure");
   });
+  it.each(["ports", "cloudfront", "expose"])(
+    "resolves Output-valued %s before enforcing typed CloudFront settings",
+    async (outputLevel) => {
+      const { output } = await vi.importActual<typeof pulumi>("@pulumi/pulumi");
+      vi.mocked(pulumi.output).mockImplementation(output);
+      try {
+        const expose = { default: false, internal: true };
+        const cloudfront = {
+          port: 8082,
+          exposedPort: 8083,
+          expose: outputLevel === "expose" ? output(expose) : expose,
+          forwardedHeaders: { insecure: true, trustedIPs: ["0.0.0.0/0"] },
+          http: { middlewares: ["test@kubernetescrd"] },
+        };
+        const rawPorts = {
+          custom: { port: 9000 },
+          cloudfront: outputLevel === "cloudfront" ? output(cloudfront) : cloudfront,
+        };
+        const ports = deployTraefikPorts({
+          cloudFront: { enabled: true, port: 8443, trustedCidrs: ["10.0.1.0/24"] },
+          values: { ports: outputLevel === "ports" ? output(rawPorts) : rawPorts },
+        });
+        const resolvedPorts = await new Promise<unknown>((resolve) => {
+          output(ports).apply(resolve);
+        });
+
+        expect(resolvedPorts).toMatchObject({
+          custom: { port: 9000 },
+          cloudfront: {
+            port: 8443,
+            exposedPort: 8443,
+            expose: { default: true, internal: true },
+            forwardedHeaders: { trustedIPs: ["10.0.1.0/24"] },
+            http: { middlewares: ["test@kubernetescrd"] },
+          },
+        });
+        expect(resolvedPorts).not.toHaveProperty("cloudfront.forwardedHeaders.insecure");
+      } finally {
+        vi.mocked(pulumi.output).mockReset();
+      }
+    }
+  );
 });
 
 describe("platform stack — ArgoCD values", () => {

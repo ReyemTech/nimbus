@@ -69,7 +69,12 @@ function validateCloudFrontTrustedCidrs(cidrs: ReadonlyArray<string>): ReadonlyA
     ) {
       throw new Error(`traefik.cloudFront.trustedCidrs contains an invalid CIDR: ${cidr}`);
     }
-    if (prefixLength === 0) {
+    // Go's net.IPNet.Contains treats the IPv4-mapped /96 as IPv4 /0.
+    const isMappedIpv4TrustAll =
+      version === 6 &&
+      prefixLength === 96 &&
+      /^\[::ffff:[0-9a-f]+:[0-9a-f]+\]$/.test(new URL(`http://[${address}]`).hostname);
+    if (prefixLength === 0 || isMappedIpv4TrustAll) {
       throw new Error(`traefik.cloudFront.trustedCidrs cannot include a trust-all CIDR: ${cidr}`);
     }
   }
@@ -93,27 +98,28 @@ export function resolveCloudFrontTrustedCidrs(
 
 function withCloudFrontPort(
   cloudFront: ICloudFrontTraefikConfig,
-  ports: Readonly<Record<string, unknown>>,
+  ports: pulumi.Input<Readonly<Record<string, unknown>>>,
   clusterPrivateSubnetCidrs?: pulumi.Output<ReadonlyArray<string>>
-): Record<string, unknown> {
+): pulumi.Output<Record<string, unknown>> {
   const { port = 8081 } = cloudFront;
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error("traefik.cloudFront.port must be an integer between 1 and 65535");
   }
-  const rawCloudFront = ports.cloudfront as Record<string, unknown> | undefined;
-  const rawExpose = rawCloudFront?.expose as Record<string, unknown> | undefined;
-  return {
-    ...ports,
-    cloudfront: {
-      ...rawCloudFront,
-      port,
-      exposedPort: port,
-      expose: { ...rawExpose, default: true },
-      forwardedHeaders: {
-        trustedIPs: resolveCloudFrontTrustedCidrs(cloudFront, clusterPrivateSubnetCidrs),
+  const trustedIPs = resolveCloudFrontTrustedCidrs(cloudFront, clusterPrivateSubnetCidrs);
+  return pulumi.output(ports).apply<Record<string, unknown>>((resolvedPorts) => {
+    const rawCloudFront = resolvedPorts?.cloudfront as Record<string, unknown> | undefined;
+    const rawExpose = rawCloudFront?.expose as Record<string, unknown> | undefined;
+    return {
+      ...resolvedPorts,
+      cloudfront: {
+        ...rawCloudFront,
+        port,
+        exposedPort: port,
+        expose: { ...rawExpose, default: true },
+        forwardedHeaders: { trustedIPs },
       },
-    },
-  };
+    };
+  });
 }
 
 export function deployTraefik(
@@ -144,7 +150,7 @@ export function deployTraefik(
     }),
   };
   const cloudFront = config?.cloudFront;
-  const rawPorts = config?.values?.ports as Record<string, unknown> | undefined;
+  const rawPorts = config?.values?.ports as pulumi.Input<Record<string, unknown>> | undefined;
   const values = {
     ingressClass: { enabled: true, isDefaultClass: true, name: "traefik" },
     ingressRoute: { dashboard: { enabled: false } },

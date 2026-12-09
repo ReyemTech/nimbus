@@ -185,7 +185,8 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
       originRequestPolicy: validateDistributionPolicies(
         distribution,
         config.vpcOrigin !== undefined,
-        distribution.viewerIpHeader
+        distribution.viewerIpHeader,
+        clientHostHeader
       ),
     };
   });
@@ -330,6 +331,7 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
                   behavior.originRequestPolicy,
                   vpcOrigin !== undefined,
                   distribution.viewerIpHeader,
+                  clientHostHeader,
                   `orderedCacheBehaviors.${index}.originRequestPolicy.headersConfig`
                 ),
                 cloudFrontOptions
@@ -710,7 +712,8 @@ function createAliasRecords(
 function validateDistributionPolicies(
   distribution: IEdgeDistributionConfig,
   privateOrigin: boolean,
-  viewerIpHeader?: string
+  viewerIpHeader?: string,
+  clientHostHeader = DEFAULT_CLIENT_HOST_HEADER
 ): IEdgeDistributionConfig["originRequestPolicy"] {
   const {
     originRequestPolicy,
@@ -749,7 +752,12 @@ function validateDistributionPolicies(
     }
   }
   return originRequestPolicy
-    ? prepareOriginRequestPolicy(originRequestPolicy, privateOrigin, viewerIpHeader)
+    ? prepareOriginRequestPolicy(
+        originRequestPolicy,
+        privateOrigin,
+        viewerIpHeader,
+        clientHostHeader
+      )
     : undefined;
 }
 
@@ -757,17 +765,20 @@ function prepareOriginRequestPolicy(
   originRequestPolicy: NonNullable<IEdgeDistributionConfig["originRequestPolicy"]>,
   privateOrigin: boolean,
   viewerIpHeader?: string,
+  clientHostHeader = DEFAULT_CLIENT_HOST_HEADER,
   configKey = "originRequestPolicy.headersConfig"
 ): NonNullable<IEdgeDistributionConfig["originRequestPolicy"]> {
   if (!privateOrigin && !viewerIpHeader) return originRequestPolicy;
   const headersConfig = pulumi.output(originRequestPolicy.headersConfig).apply((headers) => {
-    const listsHost = headers.headers?.items?.some((header) => header.toLowerCase() === "host");
+    const items = [...(headers.headers?.items ?? [])];
+    const isHeader = (header: string, name: string) => header.toLowerCase() === name.toLowerCase();
+    const listsHost = items.some((header) => isHeader(header, "host"));
     const forwardsHost =
       !privateOrigin ||
       headers.headerBehavior === "allViewer" ||
       headers.headerBehavior === "allViewerAndWhitelistCloudFront" ||
       (headers.headerBehavior === "whitelist" && listsHost) ||
-      (headers.headerBehavior === "allExcept" && !listsHost);
+      (headers.headerBehavior === "allExcept" && !items.some((header) => isHeader(header, "host")));
     if (!forwardsHost) {
       throw new ConfigError(
         "A private CloudFront origin requires originRequestPolicy to forward the viewer Host header",
@@ -775,28 +786,40 @@ function prepareOriginRequestPolicy(
         "originRequestPolicy.headersConfig"
       );
     }
-    if (!viewerIpHeader) return headers;
-    const items = [...(headers.headers?.items ?? [])];
-    const hasIp = items.some((header) => header.toLowerCase() === viewerIpHeader.toLowerCase());
+    const requiredHeaders = [
+      ...(privateOrigin ? [clientHostHeader] : []),
+      ...(viewerIpHeader ? [viewerIpHeader] : []),
+    ];
     if (headers.headerBehavior === "none") {
-      return { headerBehavior: "whitelist", headers: { items: [viewerIpHeader] } };
-    }
-    if (headers.headerBehavior === "whitelist" && !hasIp) {
-      if (items.length >= ORIGIN_REQUEST_POLICY_MAX_HEADERS) {
+      if (privateOrigin) {
         throw new ConfigError(
-          `Adding viewerIpHeader would exceed CloudFront's ${ORIGIN_REQUEST_POLICY_MAX_HEADERS}-header limit`,
+          "A private CloudFront origin requires originRequestPolicy to forward the viewer Host header",
+          "CONFIG_INVALID",
+          "originRequestPolicy.headersConfig"
+        );
+      }
+      return { headerBehavior: "whitelist", headers: { items: requiredHeaders } };
+    }
+    if (headers.headerBehavior === "whitelist") {
+      const missingHeaders = requiredHeaders.filter(
+        (required) => !items.some((header) => isHeader(header, required))
+      );
+      if (items.length + missingHeaders.length > ORIGIN_REQUEST_POLICY_MAX_HEADERS) {
+        throw new ConfigError(
+          `Adding required headers would exceed CloudFront's ${ORIGIN_REQUEST_POLICY_MAX_HEADERS}-header limit`,
           "CONFIG_INVALID",
           `${configKey}.headers.items`
         );
       }
-      items.push(viewerIpHeader);
+      items.push(...missingHeaders);
     }
-    if (headers.headerBehavior === "allExcept" && hasIp) {
+    if (headers.headerBehavior === "allExcept") {
+      const requiredNames = new Set(requiredHeaders.map((header) => header.toLowerCase()));
+      const safeItems = items.filter((header) => !requiredNames.has(header.toLowerCase()));
+      if (safeItems.length === items.length) return headers;
       return {
         ...headers,
-        headers: {
-          items: items.filter((header) => header.toLowerCase() !== viewerIpHeader.toLowerCase()),
-        },
+        headers: { items: safeItems },
       };
     }
     return headers.headerBehavior === "whitelist" ? { ...headers, headers: { items } } : headers;

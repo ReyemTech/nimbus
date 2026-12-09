@@ -1910,7 +1910,12 @@ describe("createAwsCloudFront", () => {
     expect(originRequestPolicies[1]).toMatchObject({
       name: "adopt-origin-policy",
       args: {
-        headersConfig: { value: typedOriginRequestPolicy.headersConfig },
+        headersConfig: {
+          value: {
+            ...typedOriginRequestPolicy.headersConfig,
+            headers: { items: ["hOsT", "Accept", "X-Reyem-Client-Host"] },
+          },
+        },
         cookiesConfig: typedOriginRequestPolicy.cookiesConfig,
       },
       opts: { provider: cloudFront },
@@ -1993,6 +1998,60 @@ describe("createAwsCloudFront", () => {
       ).toThrow(/Host/);
     }
   );
+
+  it("preserves the configured client-host header in private whitelist policies", () => {
+    createAwsCloudFront("prod", {
+      ...config,
+      clientHostHeader: "X-Reyem-Verified-Host",
+      vpcOrigin: {
+        type: "alb-vpc",
+        albArn: mockAwsState.alb.arn,
+        albSecurityGroupIds: ["sg-alb-a"],
+      },
+      distributions: [
+        {
+          ...publicDistribution,
+          originRequestPolicy: {
+            ...typedOriginRequestPolicy,
+            headersConfig: { headerBehavior: "whitelist", headers: { items: ["Host"] } },
+          },
+        },
+      ],
+    });
+
+    expect((originRequestPolicies[1]?.args.headersConfig as { value: unknown }).value).toEqual({
+      headerBehavior: "whitelist",
+      headers: { items: ["Host", "X-Reyem-Verified-Host"] },
+    });
+  });
+
+  it("removes the client-host header from private allExcept exclusions", () => {
+    createAwsCloudFront("prod", {
+      ...config,
+      vpcOrigin: {
+        type: "alb-vpc",
+        albArn: mockAwsState.alb.arn,
+        albSecurityGroupIds: ["sg-alb-a"],
+      },
+      distributions: [
+        {
+          ...publicDistribution,
+          originRequestPolicy: {
+            ...typedOriginRequestPolicy,
+            headersConfig: {
+              headerBehavior: "allExcept",
+              headers: { items: ["X-Reyem-Client-Host", "Accept"] },
+            },
+          },
+        },
+      ],
+    });
+
+    expect((originRequestPolicies[1]?.args.headersConfig as { value: unknown }).value).toEqual({
+      headerBehavior: "allExcept",
+      headers: { items: ["Accept"] },
+    });
+  });
 
   it("rejects headers CloudFront or Traefik cannot safely carry", () => {
     expect(() =>

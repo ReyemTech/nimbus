@@ -79,7 +79,7 @@ export interface IEdgeOrderedCacheBehavior {
   readonly pathPattern: string;
   /** Cache policy ID, including an AWS managed policy or an IaC-created custom policy. */
   readonly cachePolicyId?: pulumi.Input<string>;
-  /** Optional origin request policy ID. Defaults to the distribution's policy; caller must forward viewerIpHeader. */
+  /** Optional origin request policy ID. Caller-owned policies for private origins must forward Host, clientHostHeader, and viewerIpHeader when configured. */
   readonly originRequestPolicyId?: pulumi.Input<string>;
   /** Create an ordered-behavior origin request policy. */
   readonly originRequestPolicy?: Omit<aws.cloudfront.OriginRequestPolicyArgs, "name">;
@@ -181,9 +181,9 @@ export interface IEdgeDistributionConfig {
   readonly aliases?: ReadonlyArray<string>;
   /** Optional default cache policy. Defaults vary by origin type. */
   readonly cachePolicyId?: pulumi.Input<string>;
-  /** Optional existing default origin request policy. Defaults vary by origin type; caller must forward viewerIpHeader. */
+  /** Optional existing default origin request policy. Caller-owned policies for private origins must forward Host, clientHostHeader, and viewerIpHeader when configured. */
   readonly originRequestPolicyId?: pulumi.Input<string>;
-  /** Create a default origin request policy. Private origins require viewer Host forwarding. */
+  /** Create a default origin request policy. Private origins forward viewer Host and the configured clientHostHeader. */
   readonly originRequestPolicy?: Omit<aws.cloudfront.OriginRequestPolicyArgs, "name">;
   /** Optional existing default response headers policy. */
   readonly responseHeadersPolicyId?: pulumi.Input<string>;

@@ -58,10 +58,12 @@ createCdn("apps", {
 
 The same VPC Origin routes `app1.example.com` and `app2.example.com` through Traefik. Nimbus
 forwards viewer `Host` for private origins; ensure Traefik has a route for every hostname and
-the certificate covers the primary name and aliases. If you supply an external
-`originRequestPolicyId`, that policy must forward viewer `Host` (and `viewerIpHeader`, if set).
-It must also forward `clientHostHeader` when the application's edge-trust middleware consumes
-that header. The provider, load balancer, and policy stay caller-owned as configured.
+the certificate covers the primary name and aliases. Nimbus-managed typed private-origin
+`originRequestPolicy` definitions preserve `Host` and the configured `clientHostHeader`, adding
+them to a whitelist or removing them from an `allExcept` exclusion list as needed. If you supply
+an external `originRequestPolicyId`, that policy is opaque to Nimbus and must forward both
+headers, plus `viewerIpHeader` when configured. The provider, load balancer, and external policy
+stay caller-owned as configured.
 
 ## Cache and behavior safety
 
@@ -83,8 +85,9 @@ and `responseHeadersPolicyId` or typed `responseHeadersPolicy` for the default b
 ordered behavior can set the same options, `allowedMethods`, `cachedMethods`, and
 `viewerProtocolPolicy`; its values take precedence over distribution values. Cached methods
 must be included in allowed methods. Nimbus's legacy method defaults and `redirect-to-https`
-viewer protocol are retained when omitted. A caller-supplied policy ID is opaque to Nimbus; for a private origin it
-must preserve viewer Host, and when viewer IP is enabled it must forward that configured header.
+viewer protocol are retained when omitted. A caller-supplied policy ID is opaque to Nimbus; for a
+private origin it must preserve viewer Host and `clientHostHeader`, and when viewer IP is enabled
+it must forward that configured header.
 
 ### Public custom origin
 

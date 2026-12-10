@@ -19,8 +19,8 @@ const validationRecords: IConstructedResource[] = [];
 const cloudFrontFunctions: IConstructedResource[] = [];
 const distributions: IConstructedResource[] = [];
 const aliases: IConstructedResource[] = [];
-const vpcOrigins: IConstructedResource[] = [];
-const securityGroupRules: IConstructedResource[] = [];
+const vpcOrigins: Array<IConstructedResource & { resource: unknown }> = [];
+const securityGroupRules: Array<IConstructedResource & { resource: unknown }> = [];
 
 const mockPulumi = vi.hoisted(() => {
   const unwrap = (value: unknown): unknown =>
@@ -159,7 +159,7 @@ vi.mock("@pulumi/aws", () => ({
     getSecurityGroupsOutput: vi.fn(() => mockPulumi.output(mockAwsState.managedSecurityGroups)),
     SecurityGroupRule: class {
       constructor(name: string, args: Record<string, unknown>, opts?: unknown) {
-        securityGroupRules.push({ name, args, opts });
+        securityGroupRules.push({ name, args, opts, resource: this });
       }
     },
   },
@@ -225,7 +225,7 @@ vi.mock("@pulumi/aws", () => ({
       readonly id = mockPulumi.output("vo-123");
 
       constructor(name: string, args: Record<string, unknown>, opts?: unknown) {
-        vpcOrigins.push({ name, args, opts });
+        vpcOrigins.push({ name, args, opts, resource: this });
       }
     },
   },
@@ -243,7 +243,11 @@ vi.mock("@pulumi/aws", () => ({
 
 import { createAwsCloudFront, getNlbListeners } from "../../src/aws/cloudfront";
 import { createCdn } from "../../src/factories/cdn";
-import type { ICdnConfig, IEdgeVpcNlbOriginConfig } from "../../src/cdn";
+import type {
+  CloudFrontVpcOriginSecurityGroupIngress,
+  ICdnConfig,
+  IEdgeVpcNlbOriginConfig,
+} from "../../src/cdn";
 
 const typedNlbOrigin: NonNullable<ICdnConfig["vpcOrigin"]> = {
   type: "nlb-vpc",
@@ -744,41 +748,250 @@ describe("createAwsCloudFront", () => {
     });
   });
 
-  it("creates one private HTTP NLB VPC Origin and routes aliases through Traefik", async () => {
+  it.each([{}, { securityGroupIngress: { mode: "managed" } }] as const)(
+    "creates the same managed ALB ingress rule with configuration %j",
+    (ingressConfig) => {
+      const origin = { ref: "regional" } as unknown as aws.Provider;
+
+      createAwsCloudFront("prod", {
+        ...config,
+        providers: { origin },
+        vpcOrigin: {
+          type: "alb-vpc",
+          albArn: mockAwsState.alb.arn,
+          albSecurityGroupIds: ["sg-alb-a"],
+          ...ingressConfig,
+        },
+      });
+
+      expect(aws.ec2.getSecurityGroupsOutput).toHaveBeenCalledTimes(1);
+      expect(securityGroupRules).toHaveLength(1);
+      expect(securityGroupRules[0]).toMatchObject({
+        name: "prod-cloudfront-origin-0-443",
+        args: {
+          type: "ingress",
+          protocol: "tcp",
+          fromPort: 443,
+          toPort: 443,
+          securityGroupId: "sg-alb-a",
+          sourceSecurityGroupId: { value: "sg-cloudfront-vpc-origin" },
+          description: "Allow CloudFront VPC Origin traffic to the private ALB",
+        },
+        opts: { provider: origin, dependsOn: [vpcOrigins[0]?.resource] },
+      });
+      const { dependsOn } = distributions[0]?.opts as { dependsOn: PulumiModule.Resource[] };
+      expect(dependsOn).toHaveLength(2);
+      expect(dependsOn[0]).toBe(vpcOrigins[0]?.resource);
+      expect(dependsOn[1]).toBe(securityGroupRules[0]?.resource);
+    }
+  );
+
+  it.each([{ mode: "externl" }, {}, null])(
+    "rejects an invalid ingress ownership config before registering resources (%j)",
+    (ingressConfig) => {
+      expect(() =>
+        createAwsCloudFront("prod", {
+          ...config,
+          vpcOrigin: {
+            type: "alb-vpc",
+            albArn: mockAwsState.alb.arn,
+            albSecurityGroupIds: ["sg-alb-a"],
+            securityGroupIngress: ingressConfig as CloudFrontVpcOriginSecurityGroupIngress,
+          },
+        })
+      ).toThrow(/securityGroupIngress\.mode must be "managed" or "external"/);
+
+      expect(aws.lb.getLoadBalancerOutput).not.toHaveBeenCalled();
+      expect(vpcOrigins).toHaveLength(0);
+      expect(securityGroupRules).toHaveLength(0);
+      expect(distributions).toHaveLength(0);
+    }
+  );
+
+  it("uses caller-owned ALB ingress rules as dependencies for every distribution", () => {
+    const albSecurityGroupIds = ["sg-alb-a", "sg-alb-b"];
+    const dependencies = albSecurityGroupIds.flatMap((securityGroupId) =>
+      [80, 443].map(
+        (port) =>
+          new aws.ec2.SecurityGroupRule(`ingress-${securityGroupId}-${port}`, {
+            type: "ingress",
+            protocol: "tcp",
+            fromPort: port,
+            toPort: port,
+            securityGroupId,
+            sourceSecurityGroupId: "sg-cloudfront-vpc-origin",
+          })
+      )
+    );
+
+    createAwsCloudFront("prod", {
+      ...config,
+      resourceNames: { vpcOrigin: "adopt-origin" },
+      vpcOrigin: {
+        type: "alb-vpc",
+        albArn: mockAwsState.alb.arn,
+        albSecurityGroupIds,
+        originProtocolPolicy: "match-viewer",
+        endpointName: "adopt-endpoint",
+        securityGroupIngress: { mode: "external", dependencies },
+      },
+      distributions: [
+        {
+          ...publicDistribution,
+          originId: "adopt-origin-id",
+          resourceNames: { distribution: "adopt-distribution" },
+        },
+        {
+          ...publicDistribution,
+          hostname: "app.example.com",
+          resourceNames: { distribution: "adopt-app-distribution" },
+        },
+      ],
+    });
+
+    expect(aws.ec2.getSecurityGroupsOutput).not.toHaveBeenCalled();
+    expect(securityGroupRules).toHaveLength(dependencies.length);
+    expect(vpcOrigins).toHaveLength(1);
+    expect(vpcOrigins[0]).toMatchObject({
+      name: "adopt-origin",
+      args: { vpcOriginEndpointConfig: { name: "adopt-endpoint" } },
+    });
+    expect(distributions.map(({ name }) => name)).toEqual([
+      "adopt-distribution",
+      "adopt-app-distribution",
+    ]);
+    expect(distributions[0]?.args.origins).toMatchObject([{ originId: "adopt-origin-id" }]);
+    for (const distribution of distributions) {
+      const { dependsOn } = distribution.opts as { dependsOn: PulumiModule.Resource[] };
+      expect(dependsOn).toHaveLength(1 + dependencies.length);
+      expect(dependsOn[0]).toBe(vpcOrigins[0]?.resource);
+      dependencies.forEach((dependency, index) => {
+        expect(dependsOn[index + 1]).toBe(dependency);
+      });
+    }
+  });
+
+  it("supports an NLB with pre-provisioned external ingress and no dependency resources", async () => {
     mockAwsState.alb.arn = nlbArn;
     mockAwsState.alb.loadBalancerType = "network";
-    mockAwsState.alb.internal = true;
-    mockAwsState.alb.ipAddressType = "ipv4";
     mockAwsState.alb.securityGroups = ["sg-nlb"];
 
-    createAwsCloudFront("prod", makeNlbConfig({ originProtocolPolicy: "http-only", httpPort: 80 }));
+    createAwsCloudFront("prod", makeNlbConfig({ securityGroupIngress: { mode: "external" } }));
 
+    expect(aws.ec2.getSecurityGroupsOutput).not.toHaveBeenCalled();
+    expect(securityGroupRules).toHaveLength(0);
     expect(vpcOrigins).toHaveLength(1);
-    expect(vpcOrigins[0]?.args.vpcOriginEndpointConfig).toMatchObject({
-      httpPort: 80,
-      originProtocolPolicy: "http-only",
+    expect(vpcOrigins[0]).toMatchObject({
+      name: "prod-vpc-origin",
+      args: { vpcOriginEndpointConfig: { name: "prod-vpc-origin" } },
     });
     const endpoint = vpcOrigins[0]?.args.vpcOriginEndpointConfig as {
-      arn: { value: unknown };
+      arn: { value: Promise<unknown> };
     };
-    await expect(Promise.resolve(endpoint.arn.value)).resolves.toBe(nlbArn);
-    expect(securityGroupRules).toHaveLength(1);
-    expect(securityGroupRules[0]?.args).toMatchObject({
-      type: "ingress",
-      protocol: "tcp",
-      fromPort: 80,
-      toPort: 80,
-      securityGroupId: expect.objectContaining({ value: "sg-nlb" }),
-      sourceSecurityGroupId: expect.objectContaining({ value: "sg-cloudfront-vpc-origin" }),
-    });
-    expect(originRequestPolicies[0]?.args.headersConfig).toEqual({ headerBehavior: "allViewer" });
-    expect(distributions[0]?.args.aliases).toEqual(["app1.example.com", "app2.example.com"]);
-    const origins = distributions[0]?.args.origins as Array<Record<string, unknown>>;
-    expect(origins[0]).toMatchObject({
-      domainName: expect.objectContaining({ value: mockAwsState.alb.dnsName }),
-      vpcOriginConfig: { vpcOriginId: expect.objectContaining({ value: "vo-123" }) },
-    });
+    await expect(endpoint.arn.value).resolves.toBe(nlbArn);
+    expect(distributions[0]?.name).toBe("prod-app1-example-com");
+    const { dependsOn } = distributions[0]?.opts as { dependsOn: PulumiModule.Resource[] };
+    expect(dependsOn).toHaveLength(1);
+    expect(dependsOn[0]).toBe(vpcOrigins[0]?.resource);
   });
+
+  it.each([
+    [
+      "wrong load balancer type",
+      () => (mockAwsState.alb.loadBalancerType = "network"),
+      /Application Load Balancer/,
+    ],
+    [
+      "public subnet",
+      () =>
+        (mockAwsState.routeTable.routes = [
+          { cidrBlock: "0.0.0.0/0", ipv6CidrBlock: "", gatewayId: "igw-123" },
+        ]),
+      /must be private/,
+    ],
+    [
+      "unattached security group",
+      () => (mockAwsState.alb.securityGroups = ["sg-alb-b"]),
+      /not attached to the ALB/,
+    ],
+  ])("rejects an ineligible external ALB origin (%s)", (_caseName, configure, message) => {
+    configure();
+
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        vpcOrigin: {
+          type: "alb-vpc",
+          albArn: mockAwsState.alb.arn,
+          albSecurityGroupIds: ["sg-alb-a"],
+          securityGroupIngress: { mode: "external" },
+        },
+      })
+    ).toThrow(message);
+  });
+
+  it("rejects an empty security group ID in an external ALB origin", () => {
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        vpcOrigin: {
+          type: "alb-vpc",
+          albArn: mockAwsState.alb.arn,
+          albSecurityGroupIds: ["", "sg-unattached"],
+          securityGroupIngress: { mode: "external" },
+        },
+      })
+    ).toThrow(/security group "" is not attached to the ALB/);
+
+    expect(distributions).toHaveLength(0);
+  });
+
+  it.each([undefined, "managed"] as const)(
+    "creates one private HTTP NLB VPC Origin and routes aliases through Traefik (ingress mode: %s)",
+    async (ingressMode) => {
+      mockAwsState.alb.arn = nlbArn;
+      mockAwsState.alb.loadBalancerType = "network";
+      mockAwsState.alb.internal = true;
+      mockAwsState.alb.ipAddressType = "ipv4";
+      mockAwsState.alb.securityGroups = ["sg-nlb"];
+
+      createAwsCloudFront(
+        "prod",
+        makeNlbConfig({
+          originProtocolPolicy: "http-only",
+          httpPort: 80,
+          ...(ingressMode ? { securityGroupIngress: { mode: ingressMode } } : {}),
+        })
+      );
+
+      expect(vpcOrigins).toHaveLength(1);
+      expect(vpcOrigins[0]?.args.vpcOriginEndpointConfig).toMatchObject({
+        httpPort: 80,
+        originProtocolPolicy: "http-only",
+      });
+      const endpoint = vpcOrigins[0]?.args.vpcOriginEndpointConfig as {
+        arn: { value: unknown };
+      };
+      await expect(Promise.resolve(endpoint.arn.value)).resolves.toBe(nlbArn);
+      expect(securityGroupRules).toHaveLength(1);
+      expect(securityGroupRules[0]?.args).toMatchObject({
+        type: "ingress",
+        protocol: "tcp",
+        fromPort: 80,
+        toPort: 80,
+        securityGroupId: expect.objectContaining({ value: "sg-nlb" }),
+        sourceSecurityGroupId: expect.objectContaining({ value: "sg-cloudfront-vpc-origin" }),
+      });
+      expect(originRequestPolicies[0]?.args.headersConfig).toEqual({ headerBehavior: "allViewer" });
+      expect(distributions[0]?.args.aliases).toEqual(["app1.example.com", "app2.example.com"]);
+      const origins = distributions[0]?.args.origins as Array<Record<string, unknown>>;
+      expect(origins[0]).toMatchObject({
+        domainName: expect.objectContaining({ value: mockAwsState.alb.dnsName }),
+        vpcOriginConfig: { vpcOriginId: expect.objectContaining({ value: "vo-123" }) },
+      });
+      expect(securityGroupRules[0]?.name).toBe("prod-cloudfront-origin-0-80");
+    }
+  );
 
   it("derives the private client-host header from viewer Host for every cache behavior", () => {
     mockAwsState.alb.loadBalancerType = "network";
@@ -884,6 +1097,16 @@ describe("createAwsCloudFront", () => {
       createAwsCloudFront("prod", makeNlbConfig({ nlbSecurityGroupIds: ["sg-unattached"] }))
     ).toThrow(/not attached to the NLB/);
 
+    expect(() =>
+      createAwsCloudFront(
+        "prod",
+        makeNlbConfig({
+          nlbSecurityGroupIds: ["", "sg-unattached"],
+          securityGroupIngress: { mode: "external" },
+        })
+      )
+    ).toThrow(/security group "" is not attached to the NLB/);
+
     createAwsCloudFront("prod", makeNlbConfig({ nlbSecurityGroupIds: ["sg-nlb-b"] }));
     expect(securityGroupRules.at(-1)?.args.securityGroupId).toBe("sg-nlb-b");
   });
@@ -913,25 +1136,34 @@ describe("createAwsCloudFront", () => {
     await expect(endpoint.arn.value).rejects.toThrow(/TLS listener.*8443/);
   });
 
-  it("requires an NLB TCP listener on the configured HTTP port", async () => {
-    mockAwsState.alb.arn = nlbArn;
-    mockAwsState.alb.loadBalancerType = "network";
-    mockAwsState.alb.securityGroups = ["sg-nlb"];
-    mockElbv2State.pages = [
-      {
-        Listeners: [{ ListenerArn: "listener-tcp-443", Port: 443, Protocol: "TCP" }],
-        NextMarker: "next-page",
-      },
-      { Listeners: [{ ListenerArn: "listener-tcp-8080", Port: 8080, Protocol: "TCP" }] },
-    ];
+  it.each([undefined, "external"] as const)(
+    "requires an NLB TCP listener on the configured HTTP port (ingress mode: %s)",
+    async (ingressMode) => {
+      mockAwsState.alb.arn = nlbArn;
+      mockAwsState.alb.loadBalancerType = "network";
+      mockAwsState.alb.securityGroups = ["sg-nlb"];
+      mockElbv2State.pages = [
+        {
+          Listeners: [{ ListenerArn: "listener-tcp-443", Port: 443, Protocol: "TCP" }],
+          NextMarker: "next-page",
+        },
+        { Listeners: [{ ListenerArn: "listener-tcp-8080", Port: 8080, Protocol: "TCP" }] },
+      ];
 
-    createAwsCloudFront("prod", makeNlbConfig({ httpPort: 80 }));
+      createAwsCloudFront(
+        "prod",
+        makeNlbConfig({
+          httpPort: 80,
+          ...(ingressMode ? { securityGroupIngress: { mode: ingressMode } } : {}),
+        })
+      );
 
-    const endpoint = vpcOrigins[0]?.args.vpcOriginEndpointConfig as {
-      arn: { value: Promise<unknown> };
-    };
-    await expect(endpoint.arn.value).rejects.toThrow(/TCP listener on HTTP port 80/);
-  });
+      const endpoint = vpcOrigins[0]?.args.vpcOriginEndpointConfig as {
+        arn: { value: Promise<unknown> };
+      };
+      await expect(endpoint.arn.value).rejects.toThrow(/TCP listener on HTTP port 80/);
+    }
+  );
 
   it("uses the shared private origin for aliases and disables caching by default", () => {
     const cdn = createAwsCloudFront("prod", {

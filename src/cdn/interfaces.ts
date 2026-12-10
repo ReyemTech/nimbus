@@ -19,6 +19,15 @@ export type CloudFrontAllowedMethod =
 export type CloudFrontCachedMethod = "GET" | "HEAD" | "OPTIONS";
 export type CloudFrontViewerProtocolPolicy = "allow-all" | "https-only" | "redirect-to-https";
 
+/** Ownership of the load balancer security-group ingress for a CloudFront VPC Origin. */
+export type CloudFrontVpcOriginSecurityGroupIngress =
+  | { readonly mode: "managed" }
+  | {
+      readonly mode: "external";
+      /** Caller-owned same-stack resources that the distributions must wait for. */
+      readonly dependencies?: ReadonlyArray<pulumi.Resource>;
+    };
+
 /** Shared private Application Load Balancer origin managed by CloudFront VPC Origins. */
 export interface IEdgeVpcAlbOriginConfig {
   readonly type: "alb-vpc";
@@ -36,10 +45,12 @@ export interface IEdgeVpcAlbOriginConfig {
   readonly httpPort?: number;
   /** Port used for HTTPS when the protocol policy permits HTTPS. Defaults to 443. */
   readonly httpsPort?: number;
-  /** Optional explicit ALB security-group ingress port. Defaults to the origin listener port(s). */
+  /** Port for managed ingress rules. Defaults to the origin listener port(s). */
   readonly securityGroupPort?: number;
-  /** ALB security groups to update. Required if the ALB has more than one attached security group. */
+  /** ALB security groups selected for ingress. Required if multiple are attached. */
   readonly albSecurityGroupIds?: ReadonlyArray<pulumi.Input<string>>;
+  /** Ingress rule ownership. Defaults to Nimbus-managed rules. */
+  readonly securityGroupIngress?: CloudFrontVpcOriginSecurityGroupIngress;
 }
 
 /** Shared private Network Load Balancer origin managed by CloudFront VPC Origins. */
@@ -57,10 +68,12 @@ export interface IEdgeVpcNlbOriginConfig {
   readonly originProtocolPolicy?: "http-only";
   /** Port used for CloudFront-to-NLB HTTP. Defaults to 80. */
   readonly httpPort?: number;
-  /** Optional explicit NLB security-group ingress port. Defaults to httpPort. */
+  /** Port for managed ingress rules. Defaults to httpPort. */
   readonly securityGroupPort?: number;
-  /** NLB security groups to update. Required if multiple are attached. */
+  /** NLB security groups selected for ingress. Required if multiple are attached. */
   readonly nlbSecurityGroupIds?: ReadonlyArray<pulumi.Input<string>>;
+  /** Ingress rule ownership. Defaults to Nimbus-managed rules. */
+  readonly securityGroupIngress?: CloudFrontVpcOriginSecurityGroupIngress;
   /**
    * Lists every listener, following pagination, using the same AWS identity as providers.origin.
    * Required when providers.origin is set. The default provider path uses the AWS SDK directly.

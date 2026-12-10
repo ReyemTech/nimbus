@@ -187,6 +187,45 @@ An explicit `vpcOrigin.endpointName` must be non-empty and contain only ASCII le
 hyphens, or underscores. Nimbus passes an explicit value unchanged; it may exceed 64 characters.
 Only the omitted, derived default retains Nimbus's legacy 64-character truncation.
 
+### Use caller-owned VPC Origin ingress
+
+By default, Nimbus creates the ingress rules for ALB and NLB VPC Origins. Set
+`securityGroupIngress: { mode: "external" }` to use caller-owned rules. Allow TCP traffic from
+the AWS-managed CloudFront VPC Origin security group (`CloudFront-VPCOrigins-Service-SG`)
+on each selected load-balancer security group and the effective origin port or ports.
+Use `httpPort` for an NLB. For an ALB, allow the ports configured for the chosen
+`originProtocolPolicy`.
+
+Pass existing same-stack Pulumi rule resources as `dependencies` so each CloudFront
+distribution waits for those rules and the VPC Origin. For example, use the caller's existing
+`albIngressRule` in the `vpcOrigin` config.
+
+```typescript
+import type { IEdgeVpcAlbOriginConfig } from "@reyemtech/nimbus";
+
+const vpcOrigin: IEdgeVpcAlbOriginConfig = {
+  type: "alb-vpc",
+  albArn,
+  albSecurityGroupIds: [albSecurityGroupId],
+  securityGroupIngress: { mode: "external", dependencies: [albIngressRule] },
+};
+```
+
+For rules provisioned ahead of this deployment, including rules owned by another stack,
+omit `dependencies`. This example uses the `platform` stack reference from the shared NLB example.
+
+```typescript
+import type { IEdgeVpcNlbOriginConfig } from "@reyemtech/nimbus";
+
+const vpcOrigin: IEdgeVpcNlbOriginConfig = {
+  type: "nlb-vpc",
+  nlbArn: platform.requireOutput("traefikNlbArn"),
+  nlbSecurityGroupIds: [platform.requireOutput("traefikNlbSecurityGroupId")],
+  httpPort: 80,
+  securityGroupIngress: { mode: "external" },
+};
+```
+
 ### Match existing logical names
 
 `resourceNames` maps directly to the name overrides in the API. For the legacy

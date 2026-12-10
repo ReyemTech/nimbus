@@ -131,7 +131,7 @@ type ViewerCertificatePlan = { readonly arn: pulumi.Input<string> } | IManagedCe
 interface IVpcOriginResources {
   readonly resource: aws.cloudfront.VpcOrigin;
   readonly originDnsName: pulumi.Output<string>;
-  readonly securityGroupRules: ReadonlyArray<aws.ec2.SecurityGroupRule>;
+  readonly ingressDependencies: ReadonlyArray<pulumi.Resource>;
 }
 
 /** Discover all listeners on an NLB, following ELBv2 pagination. */
@@ -375,7 +375,7 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
       {
         ...cloudFrontOptions,
         protect: distribution.protect,
-        dependsOn: vpcOrigin ? [vpcOrigin.resource, ...vpcOrigin.securityGroupRules] : undefined,
+        dependsOn: vpcOrigin ? [vpcOrigin.resource, ...vpcOrigin.ingressDependencies] : undefined,
       }
     );
 
@@ -979,6 +979,12 @@ function createVpcOrigin(
     { provider: options.providers?.cloudFront, protect: options.vpcOriginProtect }
   );
 
+  const originDnsName = loadBalancer.apply((metadata) => metadata.dnsName);
+  const ingress = config.securityGroupIngress;
+  if (ingress?.mode === "external") {
+    return { resource, originDnsName, ingressDependencies: ingress.dependencies ?? [] };
+  }
+
   const managedSecurityGroupIds = aws.ec2
     .getSecurityGroupsOutput(
       {
@@ -1061,8 +1067,8 @@ function createVpcOrigin(
 
   return {
     resource,
-    originDnsName: loadBalancer.apply((metadata) => metadata.dnsName),
-    securityGroupRules,
+    originDnsName,
+    ingressDependencies: securityGroupRules,
   };
 }
 
@@ -1110,7 +1116,7 @@ function validateVpcOriginLoadBalancer(
   const unattachedSecurityGroup = configuredSecurityGroupIds.find(
     (securityGroupId) => !loadBalancer.securityGroups.includes(securityGroupId)
   );
-  if (unattachedSecurityGroup) {
+  if (unattachedSecurityGroup !== undefined) {
     throw new ConfigError(
       `Configured ${resourceLabel} security group "${unattachedSecurityGroup}" is not attached to the ${resourceLabel}`,
       "CONFIG_INVALID",
@@ -1254,6 +1260,16 @@ function validateConfig(config: ICdnConfig, clientHostHeader: string): void {
   validateCustomHeader(clientHostHeader, "clientHostHeader");
   if (config.vpcOrigin) {
     validateVpcOriginEndpointName(config.vpcOrigin.endpointName);
+    const ingress = config.vpcOrigin.securityGroupIngress;
+    const ingressMode = ingress?.mode;
+    if (ingress !== undefined && ingressMode !== "managed" && ingressMode !== "external") {
+      throw new ConfigError(
+        'CloudFront VPC Origin securityGroupIngress.mode must be "managed" or "external"',
+        "CONFIG_INVALID",
+        "vpcOrigin.securityGroupIngress.mode"
+      );
+    }
+
     const portOptions: ReadonlyArray<readonly [string, number | undefined]> =
       config.vpcOrigin.type === "alb-vpc"
         ? [

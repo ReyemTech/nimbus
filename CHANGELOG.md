@@ -1,3 +1,15 @@
+# [3.31.0](https://github.com/ReyemTech/nimbus/compare/v3.30.0...v3.31.0) (2026-12-10)
+
+
+### Bug Fixes
+
+* validate CloudFront origin ingress configuration ([2104b41](https://github.com/ReyemTech/nimbus/commit/2104b4159cf25679fc3ab33730be24792f692eb8))
+
+
+### Features
+
+* support external CloudFront origin ingress ([3fe049b](https://github.com/ReyemTech/nimbus/commit/3fe049ba47be36345a1243a8acb0d97564818a83))
+
 # [3.30.0](https://github.com/ReyemTech/nimbus/compare/v3.29.0...v3.30.0) (2026-12-10)
 
 

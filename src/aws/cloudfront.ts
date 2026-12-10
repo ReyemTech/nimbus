@@ -1116,7 +1116,7 @@ function validateVpcOriginLoadBalancer(
   const unattachedSecurityGroup = configuredSecurityGroupIds.find(
     (securityGroupId) => !loadBalancer.securityGroups.includes(securityGroupId)
   );
-  if (unattachedSecurityGroup) {
+  if (unattachedSecurityGroup !== undefined) {
     throw new ConfigError(
       `Configured ${resourceLabel} security group "${unattachedSecurityGroup}" is not attached to the ${resourceLabel}`,
       "CONFIG_INVALID",
@@ -1260,6 +1260,16 @@ function validateConfig(config: ICdnConfig, clientHostHeader: string): void {
   validateCustomHeader(clientHostHeader, "clientHostHeader");
   if (config.vpcOrigin) {
     validateVpcOriginEndpointName(config.vpcOrigin.endpointName);
+    const ingress = config.vpcOrigin.securityGroupIngress;
+    const ingressMode = ingress?.mode;
+    if (ingress !== undefined && ingressMode !== "managed" && ingressMode !== "external") {
+      throw new ConfigError(
+        'CloudFront VPC Origin securityGroupIngress.mode must be "managed" or "external"',
+        "CONFIG_INVALID",
+        "vpcOrigin.securityGroupIngress.mode"
+      );
+    }
+
     const portOptions: ReadonlyArray<readonly [string, number | undefined]> =
       config.vpcOrigin.type === "alb-vpc"
         ? [

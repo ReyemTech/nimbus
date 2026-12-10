@@ -243,7 +243,11 @@ vi.mock("@pulumi/aws", () => ({
 
 import { createAwsCloudFront, getNlbListeners } from "../../src/aws/cloudfront";
 import { createCdn } from "../../src/factories/cdn";
-import type { ICdnConfig, IEdgeVpcNlbOriginConfig } from "../../src/cdn";
+import type {
+  CloudFrontVpcOriginSecurityGroupIngress,
+  ICdnConfig,
+  IEdgeVpcNlbOriginConfig,
+} from "../../src/cdn";
 
 const typedNlbOrigin: NonNullable<ICdnConfig["vpcOrigin"]> = {
   type: "nlb-vpc",
@@ -782,6 +786,28 @@ describe("createAwsCloudFront", () => {
     }
   );
 
+  it.each([{ mode: "externl" }, {}, null])(
+    "rejects an invalid ingress ownership config before registering resources (%j)",
+    (ingressConfig) => {
+      expect(() =>
+        createAwsCloudFront("prod", {
+          ...config,
+          vpcOrigin: {
+            type: "alb-vpc",
+            albArn: mockAwsState.alb.arn,
+            albSecurityGroupIds: ["sg-alb-a"],
+            securityGroupIngress: ingressConfig as CloudFrontVpcOriginSecurityGroupIngress,
+          },
+        })
+      ).toThrow(/securityGroupIngress\.mode must be "managed" or "external"/);
+
+      expect(aws.lb.getLoadBalancerOutput).not.toHaveBeenCalled();
+      expect(vpcOrigins).toHaveLength(0);
+      expect(securityGroupRules).toHaveLength(0);
+      expect(distributions).toHaveLength(0);
+    }
+  );
+
   it("uses caller-owned ALB ingress rules as dependencies for every distribution", () => {
     const albSecurityGroupIds = ["sg-alb-a", "sg-alb-b"];
     const dependencies = albSecurityGroupIds.flatMap((securityGroupId) =>
@@ -902,6 +928,22 @@ describe("createAwsCloudFront", () => {
         },
       })
     ).toThrow(message);
+  });
+
+  it("rejects an empty security group ID in an external ALB origin", () => {
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        vpcOrigin: {
+          type: "alb-vpc",
+          albArn: mockAwsState.alb.arn,
+          albSecurityGroupIds: ["", "sg-unattached"],
+          securityGroupIngress: { mode: "external" },
+        },
+      })
+    ).toThrow(/security group "" is not attached to the ALB/);
+
+    expect(distributions).toHaveLength(0);
   });
 
   it.each([undefined, "managed"] as const)(
@@ -1054,6 +1096,16 @@ describe("createAwsCloudFront", () => {
     expect(() =>
       createAwsCloudFront("prod", makeNlbConfig({ nlbSecurityGroupIds: ["sg-unattached"] }))
     ).toThrow(/not attached to the NLB/);
+
+    expect(() =>
+      createAwsCloudFront(
+        "prod",
+        makeNlbConfig({
+          nlbSecurityGroupIds: ["", "sg-unattached"],
+          securityGroupIngress: { mode: "external" },
+        })
+      )
+    ).toThrow(/security group "" is not attached to the NLB/);
 
     createAwsCloudFront("prod", makeNlbConfig({ nlbSecurityGroupIds: ["sg-nlb-b"] }));
     expect(securityGroupRules.at(-1)?.args.securityGroupId).toBe("sg-nlb-b");

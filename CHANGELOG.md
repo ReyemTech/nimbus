@@ -1,3 +1,23 @@
+# [3.30.0](https://github.com/ReyemTech/nimbus/compare/v3.29.0...v3.30.0) (2026-12-10)
+
+
+### Bug Fixes
+
+* allow partial CloudFront DNS name overrides ([2dd7211](https://github.com/ReyemTech/nimbus/commit/2dd721181ba026320a76ccece33cd1d6344da558))
+* harden CloudFront viewer IP handling ([a8d415d](https://github.com/ReyemTech/nimbus/commit/a8d415d6c9bfb6b6b641a4180e37a87afe5cfe15))
+* preserve CloudFront adoption identities ([f50362e](https://github.com/ReyemTech/nimbus/commit/f50362e3cfaa44a075a0b3b3aeba10e9bc89aa68))
+* preserve private origin host headers ([c898aa3](https://github.com/ReyemTech/nimbus/commit/c898aa38aec45ba5ee23b7d92c7308b32adf7f65))
+* validate CloudFront DNS ownership ([6c437a1](https://github.com/ReyemTech/nimbus/commit/6c437a13b3c12eef5271777e77c2342b93e70229))
+* validate CloudFront origin listeners and auth headers ([37a7021](https://github.com/ReyemTech/nimbus/commit/37a702166054f25a3c4b927aa47981cf302b2750))
+* validate explicit VPC origin endpoint names ([6947ea7](https://github.com/ReyemTech/nimbus/commit/6947ea79c3a1ffa652bc468e51d2324f3c3c24c6))
+
+
+### Features
+
+* add CloudFront edge configuration options ([5cd41e8](https://github.com/ReyemTech/nimbus/commit/5cd41e8930dfc955276d0dafff78c3a40d87ea72))
+* configure CloudFront behavior policies ([4798cfe](https://github.com/ReyemTech/nimbus/commit/4798cfec86143053d8f5401ba2269541a6286e37))
+* manage CloudFront certificates and DNS ([e5628f1](https://github.com/ReyemTech/nimbus/commit/e5628f145319fa154b7b0da2a410274b15f77253))
+
 # [3.29.0](https://github.com/ReyemTech/nimbus/compare/v3.28.0...v3.29.0) (2026-12-09)
 
 

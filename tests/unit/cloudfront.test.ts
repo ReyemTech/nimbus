@@ -2,6 +2,7 @@
 /* eslint-disable @typescript-eslint/no-extraneous-class -- Pulumi resource constructors are test doubles. */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as aws from "@pulumi/aws";
 import type * as PulumiModule from "@pulumi/pulumi";
 
 interface IConstructedResource {
@@ -11,6 +12,10 @@ interface IConstructedResource {
 }
 
 const originRequestPolicies: IConstructedResource[] = [];
+const responseHeadersPolicies: IConstructedResource[] = [];
+const certificates: IConstructedResource[] = [];
+const certificateValidations: IConstructedResource[] = [];
+const validationRecords: IConstructedResource[] = [];
 const cloudFrontFunctions: IConstructedResource[] = [];
 const distributions: IConstructedResource[] = [];
 const aliases: IConstructedResource[] = [];
@@ -36,6 +41,7 @@ const mockPulumi = vi.hoisted(() => {
   });
   return {
     output,
+    secret: (value: unknown) => ({ ...output(unwrap(value)), __mockSecret: true }),
     all: (values: ReadonlyArray<unknown>) => {
       const unwrapped = values.map(unwrap);
       return output(
@@ -157,19 +163,55 @@ vi.mock("@pulumi/aws", () => ({
       }
     },
   },
+  acm: {
+    Certificate: class {
+      readonly arn = mockPulumi.output("managed-certificate-arn");
+      readonly domainValidationOptions: unknown;
+
+      constructor(name: string, args: Record<string, unknown>, opts?: unknown) {
+        certificates.push({ name, args, opts });
+        this.domainValidationOptions = mockPulumi.output(
+          [args.domainName as string, ...(args.subjectAlternativeNames as string[])]
+            .reverse()
+            .map((domainName) => ({
+              domainName,
+              resourceRecordName: `_validation.${domainName.replace(/^\*\./, "")}.`,
+              resourceRecordType: "CNAME",
+              resourceRecordValue: "_token.acm-validations.aws.",
+            }))
+        );
+      }
+    },
+    CertificateValidation: class {
+      readonly certificateArn = mockPulumi.output("validated-certificate-arn");
+
+      constructor(name: string, args: Record<string, unknown>, opts?: unknown) {
+        certificateValidations.push({ name, args, opts });
+      }
+    },
+  },
   cloudfront: {
     Function: class {
       readonly arn = "arn:aws:cloudfront::123456789012:function/prod-client-host";
 
-      constructor(name: string, args: Record<string, unknown>) {
-        cloudFrontFunctions.push({ name, args });
+      constructor(name: string, args: Record<string, unknown>, opts?: unknown) {
+        cloudFrontFunctions.push({ name, args, opts });
       }
     },
     OriginRequestPolicy: class {
-      readonly id = "origin-request-policy-id";
+      readonly id: string;
 
-      constructor(name: string, args: Record<string, unknown>) {
-        originRequestPolicies.push({ name, args });
+      constructor(name: string, args: Record<string, unknown>, opts?: unknown) {
+        this.id = name === "prod-origin-request" ? "origin-request-policy-id" : name + "-id";
+        originRequestPolicies.push({ name, args, opts });
+      }
+    },
+    ResponseHeadersPolicy: class {
+      readonly id: string;
+
+      constructor(name: string, args: Record<string, unknown>, opts?: unknown) {
+        this.id = name + "-id";
+        responseHeadersPolicies.push({ name, args, opts });
       }
     },
     Distribution: class {
@@ -189,10 +231,11 @@ vi.mock("@pulumi/aws", () => ({
   },
   route53: {
     Record: class {
-      readonly fqdn = "www.reyem.tech";
+      readonly fqdn: unknown;
 
-      constructor(name: string, args: Record<string, unknown>) {
-        aliases.push({ name, args });
+      constructor(name: string, args: Record<string, unknown>, opts?: unknown) {
+        this.fqdn = args.name;
+        (args.aliases ? aliases : validationRecords).push({ name, args, opts });
       }
     },
   },
@@ -211,7 +254,12 @@ const typedNlbOrigin: NonNullable<ICdnConfig["vpcOrigin"]> = {
 void typedNlbOrigin;
 
 beforeEach(() => {
+  vi.clearAllMocks();
   originRequestPolicies.length = 0;
+  responseHeadersPolicies.length = 0;
+  certificates.length = 0;
+  certificateValidations.length = 0;
+  validationRecords.length = 0;
   cloudFrontFunctions.length = 0;
   distributions.length = 0;
   aliases.length = 0;
@@ -284,6 +332,344 @@ describe("createAwsCloudFront", () => {
     originSecretValue: "origin-secret",
     distributions: [publicDistribution],
   };
+
+  it.each([
+    [false, "658327ea-f89d-4fab-a63d-7e88639e58f6"],
+    [true, "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"],
+  ])(
+    "keeps legacy root resource names and cache defaults (private: %s)",
+    (isPrivate, cachePolicyId) => {
+      createCdn("prod", {
+        ...config,
+        vpcOrigin: isPrivate
+          ? { type: "alb-vpc", albArn: mockAwsState.alb.arn, albSecurityGroupIds: ["sg-alb-a"] }
+          : undefined,
+      });
+
+      const resources = [
+        ...originRequestPolicies,
+        ...distributions,
+        ...aliases,
+        ...vpcOrigins,
+        ...cloudFrontFunctions,
+        ...securityGroupRules,
+      ];
+      expect(resources.map(({ name }) => name)).toEqual([
+        "prod-origin-request",
+        "prod-www-reyem-tech",
+        "prod-www-reyem-tech-a",
+        "prod-www-reyem-tech-aaaa",
+        ...(isPrivate
+          ? ["prod-vpc-origin", "prod-client-host", "prod-cloudfront-origin-0-443"]
+          : []),
+      ]);
+      for (const { opts } of resources) {
+        expect(opts ?? {}).not.toHaveProperty("parent");
+        expect((opts as { provider?: unknown } | undefined)?.provider).toBeUndefined();
+      }
+      expect(distributions[0]?.args.defaultCacheBehavior).toMatchObject({ cachePolicyId });
+      expect((distributions[0]?.args.origins as Array<{ originId: string }>)[0]?.originId).toBe(
+        "prod-www-reyem-tech-origin"
+      );
+      expect(distributions[0]?.args.defaultCacheBehavior).toMatchObject({
+        targetOriginId: "prod-www-reyem-tech-origin",
+      });
+      expect(distributions[0]?.args.orderedCacheBehaviors).toMatchObject([
+        { targetOriginId: "prod-www-reyem-tech-origin" },
+      ]);
+      if (isPrivate) {
+        expect(vpcOrigins[0]?.args.vpcOriginEndpointConfig).toMatchObject({
+          name: "prod-vpc-origin",
+        });
+      }
+    }
+  );
+
+  it("rejects distinct primary hostnames that collide after resource slug derivation", () => {
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        distributions: [
+          { ...publicDistribution, hostname: "a-b.example.com" },
+          { ...publicDistribution, hostname: "a.b-example.com" },
+        ],
+      })
+    ).toThrow(/derived resource name collision/);
+    expect(distributions).toHaveLength(0);
+    expect(originRequestPolicies).toHaveLength(0);
+    expect(aliases).toHaveLength(0);
+    expect(certificates).toHaveLength(0);
+    expect(vpcOrigins).toHaveLength(0);
+  });
+
+  it("rejects alias hostnames that collide after resource slug derivation", () => {
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        distributions: [
+          { ...publicDistribution, hostname: "one.example.com", aliases: ["a-b.example.com"] },
+          { ...publicDistribution, hostname: "two.example.com", aliases: ["a.b-example.com"] },
+        ],
+      })
+    ).toThrow(/derived resource name collision/);
+    expect(distributions).toHaveLength(0);
+    expect(originRequestPolicies).toHaveLength(0);
+    expect(aliases).toHaveLength(0);
+  });
+
+  it("applies root logical names, resource protection and providers for a private origin", () => {
+    const cloudFront = { ref: "edge" } as unknown as aws.Provider;
+    const origin = { ref: "regional" } as unknown as aws.Provider;
+    const route53 = { ref: "dns" } as unknown as aws.Provider;
+    createCdn("prod", {
+      ...config,
+      providers: { cloudFront, origin, route53 },
+      vpcOrigin: {
+        type: "alb-vpc",
+        albArn: mockAwsState.alb.arn,
+        albSecurityGroupIds: ["sg-alb-a"],
+        endpointName: "reyemtech-public-signudoc-vpc-origin",
+      },
+      vpcOriginProtect: true,
+      tags: { Application: "nimbus-edge" },
+      resourceNames: {
+        vpcOrigin: "adopt-origin",
+        originRequestPolicy: "adopt-policy",
+        clientHostFunction: "adopt-host-function",
+      },
+      distributions: [
+        {
+          ...publicDistribution,
+          protect: true,
+          originId: "signudoc-cac-1-traefik-origin",
+          resourceNames: {
+            distribution: "adopt-distribution",
+            dnsRecords: { "www.reyem.tech": { a: "adopt-a", aaaa: "adopt-aaaa" } },
+          },
+        },
+      ],
+    });
+
+    const expectedResources = [
+      [vpcOrigins[0], "adopt-origin", cloudFront],
+      [originRequestPolicies[0], "adopt-policy", cloudFront],
+      [cloudFrontFunctions[0], "adopt-host-function", cloudFront],
+      [distributions[0], "adopt-distribution", cloudFront],
+      [securityGroupRules[0], "prod-cloudfront-origin-0-443", origin],
+      [aliases[0], "adopt-a", route53],
+      [aliases[1], "adopt-aaaa", route53],
+    ] as const;
+    for (const [resource, name, provider] of expectedResources) {
+      expect(resource).toMatchObject({ name, opts: { provider } });
+      expect(resource?.opts).not.toHaveProperty("parent");
+    }
+    expect(vpcOrigins[0]?.opts).toMatchObject({ protect: true });
+    expect(vpcOrigins[0]?.args).toMatchObject({
+      tags: { Application: "nimbus-edge" },
+      vpcOriginEndpointConfig: { name: "reyemtech-public-signudoc-vpc-origin" },
+    });
+    expect(distributions[0]?.args.origins).toMatchObject([
+      { originId: "signudoc-cac-1-traefik-origin" },
+    ]);
+    expect(distributions[0]?.args.defaultCacheBehavior).toMatchObject({
+      targetOriginId: "signudoc-cac-1-traefik-origin",
+    });
+    expect(distributions[0]?.args.orderedCacheBehaviors).toMatchObject([
+      { targetOriginId: "signudoc-cac-1-traefik-origin" },
+    ]);
+    expect(distributions[0]?.opts).toMatchObject({ protect: true });
+    for (const lookup of [
+      aws.lb.getLoadBalancerOutput,
+      aws.ec2.getSubnetOutput,
+      aws.ec2.getRouteTablesOutput,
+      aws.ec2.getRouteTableOutput,
+      aws.ec2.getInternetGatewayOutput,
+      aws.ec2.getSecurityGroupsOutput,
+    ]) {
+      expect(lookup).toHaveBeenCalled();
+      for (const [, opts] of vi.mocked(lookup).mock.calls) {
+        expect(opts?.provider).toBe(origin);
+      }
+    }
+  });
+
+  it.each(["", "invalid*endpoint", "name with spaces", "name/with/slash"])(
+    "rejects invalid explicit VPC Origin endpoint names %j",
+    (endpointName) => {
+      expect(() =>
+        createAwsCloudFront("prod", {
+          ...config,
+          vpcOrigin: {
+            type: "alb-vpc",
+            albArn: mockAwsState.alb.arn,
+            albSecurityGroupIds: ["sg-alb-a"],
+            endpointName,
+          },
+        })
+      ).toThrow(/vpcOrigin.endpointName/);
+      expect(vpcOrigins).toHaveLength(0);
+      expect(distributions).toHaveLength(0);
+    }
+  );
+
+  it("passes a valid explicit VPC Origin endpoint name over 64 characters unchanged", () => {
+    const endpointName = "long-endpoint-".repeat(7);
+    expect(endpointName.length).toBeGreaterThan(64);
+    createAwsCloudFront("prod", {
+      ...config,
+      vpcOrigin: {
+        type: "alb-vpc",
+        albArn: mockAwsState.alb.arn,
+        albSecurityGroupIds: ["sg-alb-a"],
+        endpointName,
+      },
+    });
+
+    expect(vpcOrigins[0]?.args.vpcOriginEndpointConfig).toMatchObject({ name: endpointName });
+  });
+
+  it("keeps legacy truncation for an omitted endpoint name with a long stack name", () => {
+    const name = "stack".repeat(18);
+    createAwsCloudFront(name, {
+      ...config,
+      vpcOrigin: {
+        type: "alb-vpc",
+        albArn: mockAwsState.alb.arn,
+        albSecurityGroupIds: ["sg-alb-a"],
+      },
+    });
+
+    expect(vpcOrigins[0]?.args.vpcOriginEndpointConfig).toMatchObject({
+      name: `${name}-vpc-origin`.slice(0, 64),
+    });
+  });
+
+  it("requires a listener lookup when an NLB has an explicit origin provider", () => {
+    const origin = { ref: "regional" } as unknown as aws.Provider;
+    mockAwsState.alb.arn = nlbArn;
+    mockAwsState.alb.loadBalancerType = "network";
+    mockAwsState.alb.securityGroups = ["sg-nlb"];
+
+    expect(() => createCdn("prod", { ...makeNlbConfig(), providers: { origin } })).toThrow(
+      /listenerLookup.*providers\.origin/
+    );
+    expect(vpcOrigins).toHaveLength(0);
+    expect(mockElbv2State.requests).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: "TCP on the configured port",
+      listeners: [{ port: 8080, protocol: "TCP" }],
+    },
+    {
+      name: "TLS on another port",
+      listeners: [
+        { port: 8080, protocol: "TCP" },
+        { port: 8443, protocol: "TLS" },
+      ],
+      error: /TLS listener.*8443/,
+    },
+    {
+      name: "no TCP on the configured port",
+      listeners: [
+        { port: 8080, protocol: "UDP" },
+        { port: 80, protocol: "TCP" },
+      ],
+      error: /must have a TCP listener on HTTP port 8080/,
+    },
+  ])(
+    "validates an explicit-provider NLB with $name using its complete listener list",
+    async ({ listeners, error }) => {
+      mockAwsState.alb.arn = nlbArn;
+      mockAwsState.alb.loadBalancerType = "network";
+      mockAwsState.alb.securityGroups = ["sg-nlb"];
+      const origin = { ref: "regional" } as unknown as aws.Provider;
+      const listenerLookup = vi.fn().mockResolvedValue(listeners);
+      createCdn("prod", {
+        ...makeNlbConfig({ httpPort: 8080, listenerLookup }),
+        providers: { origin },
+      });
+
+      const endpoint = vpcOrigins[0]?.args.vpcOriginEndpointConfig as {
+        arn: { value: string | Promise<string> };
+      };
+      expect(listenerLookup).toHaveBeenCalledExactlyOnceWith("us-east-1", nlbArn);
+      expect(mockElbv2State.requests).toEqual([]);
+      const endpointArn = Promise.resolve(endpoint.arn.value);
+      if (error) {
+        await expect(endpointArn).rejects.toThrow(error);
+      } else {
+        await expect(endpointArn).resolves.toBe(nlbArn);
+      }
+    }
+  );
+
+  it("permits a private origin without origin authentication", () => {
+    createCdn("prod", {
+      ...config,
+      originSecretHeader: undefined,
+      originSecretValue: undefined,
+      vpcOrigin: {
+        type: "alb-vpc",
+        albArn: mockAwsState.alb.arn,
+        albSecurityGroupIds: ["sg-alb-a"],
+      },
+    });
+    expect(distributions[0]?.args.origins).toMatchObject([{ customHeaders: [] }]);
+  });
+
+  it("sets the explicit origin auth header with a secret Pulumi input", () => {
+    const value = mockPulumi.output("origin-secret") as unknown as PulumiModule.Output<string>;
+    createCdn("prod", {
+      ...config,
+      originSecretHeader: undefined,
+      originSecretValue: undefined,
+      originAuth: { headerName: "X-Origin-Auth", value },
+    });
+    expect(distributions[0]?.args.origins).toMatchObject([
+      {
+        customHeaders: [
+          { name: "X-Origin-Auth", value: { value: "origin-secret", __mockSecret: true } },
+          { name: "X-Reyem-Client-Host", value: "www.reyem.tech" },
+        ],
+      },
+    ]);
+  });
+
+  it.each([
+    [{ originSecretHeader: undefined, originSecretValue: undefined }, /originAuth/],
+    [{ originSecretValue: undefined }, /supplied together/],
+    [{ originAuth: { headerName: "X-Origin-Auth", value: "other-secret" } }, /mutually exclusive/],
+  ])("rejects invalid public origin authentication", (overrides, error) => {
+    expect(() => createCdn("prod", { ...config, ...overrides })).toThrow(error);
+    expect(distributions).toHaveLength(0);
+  });
+
+  it.each([
+    [undefined, "x-reyem-client-host"],
+    ["X-Custom-Host", "x-custom-host"],
+  ])(
+    "rejects explicit auth that conflicts with the client-host header (%s)",
+    (clientHostHeader, headerName) => {
+      expect(() =>
+        createCdn("prod", {
+          ...config,
+          clientHostHeader,
+          originSecretHeader: undefined,
+          originSecretValue: undefined,
+          originAuth: { headerName, value: "origin-secret" },
+        })
+      ).toThrow(/originAuth.headerName.*clientHostHeader/);
+      expect(distributions).toHaveLength(0);
+    }
+  );
+
+  it("preserves legacy auth when the headers share a name", () => {
+    expect(() =>
+      createCdn("prod", { ...config, clientHostHeader: config.originSecretHeader })
+    ).not.toThrow();
+  });
 
   it("requires either a public domain origin or shared VPC origin", () => {
     const privateOriginConfig = {
@@ -651,6 +1037,191 @@ describe("createAwsCloudFront", () => {
     ]);
   });
 
+  it("inherits distribution policies and creates behavior-specific response policies", () => {
+    const responsePolicy = {
+      corsConfig: { accessControlAllowCredentials: false, accessControlMaxAgeSec: 0 },
+    } as unknown as aws.cloudfront.ResponseHeadersPolicyArgs;
+    createAwsCloudFront("prod", {
+      ...config,
+      distributions: [
+        {
+          ...publicDistribution,
+          responseHeadersPolicy: responsePolicy,
+          orderedCacheBehaviors: [
+            {
+              pathPattern: "/api/*",
+              responseHeadersPolicy: responsePolicy,
+              originRequestPolicy: typedOriginRequestPolicy,
+              cachePolicyId: "api-cache-disabled",
+              allowedMethods: ["GET", "HEAD", "POST"],
+              cachedMethods: ["GET", "HEAD"],
+            },
+          ],
+        },
+      ],
+    });
+    expect(originRequestPolicies.map(({ name }) => name)).toContain(
+      "prod-www-reyem-tech-1-origin-request"
+    );
+    expect(responseHeadersPolicies.map(({ name }) => name)).toEqual([
+      "prod-www-reyem-tech-response-headers",
+      "prod-www-reyem-tech-1-response-headers",
+    ]);
+    expect(distributions[0]?.args.orderedCacheBehaviors).toMatchObject([
+      {
+        cachePolicyId: "api-cache-disabled",
+        originRequestPolicyId: "prod-www-reyem-tech-1-origin-request-id",
+        responseHeadersPolicyId: "prod-www-reyem-tech-1-response-headers-id",
+      },
+    ]);
+  });
+
+  it("rejects mutually exclusive typed policy and ID options on ordered behaviors", () => {
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        distributions: [
+          {
+            ...publicDistribution,
+            orderedCacheBehaviors: [
+              {
+                pathPattern: "/api/*",
+                originRequestPolicy: typedOriginRequestPolicy,
+                originRequestPolicyId: "external-origin",
+              },
+            ],
+          },
+        ],
+      })
+    ).toThrow(/mutually exclusive/);
+  });
+
+  it("creates no viewer IP function unless configured", () => {
+    createAwsCloudFront("prod", config);
+    expect(cloudFrontFunctions).toHaveLength(0);
+  });
+
+  it("injects viewer IP from CloudFront and forwards it without changing X-Forwarded-For", () => {
+    createAwsCloudFront("prod", {
+      ...config,
+      distributions: [
+        {
+          ...publicDistribution,
+          viewerIpHeader: "X-Reyem-Viewer-IP",
+          orderedCacheBehaviors: [{ pathPattern: "/api/*" }],
+        },
+      ],
+    });
+    expect(cloudFrontFunctions).toHaveLength(1);
+    expect(cloudFrontFunctions[0]?.args.code).toContain("event.viewer.ip");
+    expect(cloudFrontFunctions[0]?.args.code).not.toContain("x-forwarded-for");
+    expect(originRequestPolicies[0]?.args.headersConfig).toMatchObject({
+      headerBehavior: "allExcept",
+      headers: { items: ["Host"] },
+    });
+    expect(distributions[0]?.args.defaultCacheBehavior).toMatchObject({
+      functionAssociations: expect.arrayContaining([
+        expect.objectContaining({ eventType: "viewer-request" }),
+      ]),
+    });
+    expect(
+      (
+        distributions[0]?.args.orderedCacheBehaviors as Array<{ functionAssociations: unknown[] }>
+      )[0]?.functionAssociations
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    "X-Forwarded-For",
+    "X-Reyem-Client-Host",
+    "X-Reyem-Origin-Trial",
+    "Bad Header",
+    "Content-Length",
+  ])("rejects invalid or colliding viewer IP header %s", (viewerIpHeader) => {
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        distributions: [{ ...publicDistribution, viewerIpHeader }],
+      })
+    ).toThrow();
+  });
+
+  it.each([
+    "Connection",
+    "Expect",
+    "Keep-Alive",
+    "Proxy-Authenticate",
+    "Proxy-Authorization",
+    "Proxy-Connection",
+    "Trailer",
+    "Upgrade",
+    "X-Accel-Buffering",
+    "X-Accel-Charset",
+    "X-Accel-Limit-Rate",
+    "X-Accel-Redirect",
+    "X-Amz-Cf-Anything",
+    "X-Amzn-Auth",
+    "X-Amzn-Cf-Billing",
+    "X-Amzn-Cf-Id",
+    "X-Amzn-Cf-Xff",
+    "X-Amzn-Errortype",
+    "X-Amzn-Fle-Profile",
+    "X-Amzn-Header-Count",
+    "X-Amzn-Header-Order",
+    "X-Amzn-Lambda-Integration-Tag",
+    "X-Amzn-RequestId",
+    "X-Cache",
+    "X-Edge-Custom",
+    "X-Forwarded-Proto",
+    "X-Real-IP",
+    "CloudFront-Viewer-Cert-PEM",
+    "Client-Cert",
+    "Client-Cert-Chain",
+    "CDN-Loop",
+    "Content-Length",
+    "Host",
+    "Transfer-Encoding",
+    "Via",
+  ])("rejects CloudFront-disallowed viewer IP header %s", (viewerIpHeader) => {
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        distributions: [{ ...publicDistribution, viewerIpHeader }],
+      })
+    ).toThrow(/reserved/);
+  });
+
+  it("rejects a viewer IP header that would exceed the origin policy header quota", () => {
+    const tenHeaders = Array.from({ length: 10 }, (_, index) => `Header-${index}`);
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        distributions: [
+          {
+            ...publicDistribution,
+            viewerIpHeader: "X-Reyem-Viewer-IP",
+            originRequestPolicy: {
+              ...typedOriginRequestPolicy,
+              headersConfig: { headerBehavior: "whitelist", headers: { items: tenHeaders } },
+            },
+          },
+        ],
+      })
+    ).toThrow(/10-header limit/);
+  });
+
+  it("keeps a long viewer-IP function name valid without changing its logical name", () => {
+    const stackName = "stack".repeat(9);
+    const hostname = `${"viewer".repeat(6)}.${"service".repeat(4)}.example.com`;
+    createAwsCloudFront(stackName, {
+      ...config,
+      distributions: [{ ...publicDistribution, hostname, viewerIpHeader: "X-Reyem-Viewer-IP" }],
+    });
+    const functionResource = cloudFrontFunctions[0];
+    expect(functionResource?.name).toBe(`${stackName}-${hostname.replaceAll(".", "-")}-viewer-ip`);
+    expect(functionResource?.args.name).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+  });
+
   it("rejects duplicate host aliases and cached methods outside allowed methods", () => {
     expect(() =>
       createAwsCloudFront("prod", {
@@ -915,6 +1486,571 @@ describe("createAwsCloudFront", () => {
         },
       },
     ]);
+  });
+
+  it("preserves the existing ARN, distribution names, and alias outputs without creating ACM resources", () => {
+    const cdn = createCdn("prod", {
+      ...config,
+      distributions: [{ ...publicDistribution, aliases: ["legacy.example.net"] }],
+    });
+
+    expect(distributions[0]?.args.viewerCertificate).toMatchObject({
+      acmCertificateArn: publicDistribution.certificateArn,
+    });
+    expect(certificates).toHaveLength(0);
+    expect(validationRecords).toHaveLength(0);
+    expect(cdn.distributions).toEqual({
+      "www.reyem.tech": "distribution.cloudfront.net",
+      "legacy.example.net": "distribution.cloudfront.net",
+    });
+    expect(cdn.aliases).toEqual({
+      "www.reyem.tech": { a: "www.reyem.tech", aaaa: "www.reyem.tech" },
+      "legacy.example.net": { a: "legacy.example.net", aaaa: "legacy.example.net" },
+    });
+    expect(cdn.nativeDistributions?.["legacy.example.net"]).toBe(
+      cdn.nativeDistributions?.["www.reyem.tech"]
+    );
+    expect(cdn.nativeDistributions?.["www.reyem.tech"]).toMatchObject({
+      domainName: "distribution.cloudfront.net",
+    });
+    expect(cdn.nativeDnsRecords?.["legacy.example.net"]?.aaaa).toMatchObject({
+      fqdn: "legacy.example.net",
+    });
+    expect(cdn.nativePolicies?.["www.reyem.tech"]?.originRequestPolicy).toBe(cdn.nativeResource);
+  });
+
+  it("validates a certificate for the primary hostname and aliases in their explicit zones", () => {
+    const cloudFront = { ref: "edge" } as unknown as aws.Provider;
+    const route53 = { ref: "default-zone-account" } as unknown as aws.Provider;
+    const aliasProvider = { ref: "alias-zone-account" } as unknown as aws.Provider;
+    const cdn = createCdn("prod", {
+      ...config,
+      hostedZoneId: undefined,
+      providers: { cloudFront, route53 },
+      route53Zones: {
+        main: { hostedZoneId: "ZMAIN" },
+        alternate: { hostedZoneId: "ZOTHER", provider: aliasProvider },
+      },
+      tags: { Environment: "test" },
+      distributions: [
+        {
+          ...publicDistribution,
+          certificateArn: undefined,
+          aliases: ["alias.example.net"],
+          dns: { publish: false },
+          managedCertificate: {
+            validationZones: { "www.reyem.tech": "main", "alias.example.net": "alternate" },
+            protect: true,
+          },
+          resourceNames: {
+            managedCertificate: "adopt-certificate",
+            certificateValidation: "adopt-validation",
+            certificateValidationRecords: { "www.reyem.tech": "adopt-validation-record" },
+          },
+        },
+      ],
+    });
+
+    expect(certificates).toEqual([
+      {
+        name: "adopt-certificate",
+        args: {
+          domainName: "www.reyem.tech",
+          subjectAlternativeNames: ["alias.example.net"],
+          validationMethod: "DNS",
+          region: "us-east-1",
+          tags: { Environment: "test" },
+        },
+        opts: { provider: cloudFront, protect: true },
+      },
+    ]);
+    expect(validationRecords).toMatchObject([
+      {
+        name: "adopt-validation-record",
+        args: {
+          zoneId: "ZMAIN",
+          name: { value: "_validation.www.reyem.tech." },
+          type: "CNAME",
+          records: [{ value: "_token.acm-validations.aws." }],
+        },
+        opts: { provider: route53 },
+      },
+      {
+        name: "prod-www-reyem-tech-certificate-dns-alias-example-net",
+        args: { zoneId: "ZOTHER", name: { value: "_validation.alias.example.net." } },
+        opts: { provider: aliasProvider },
+      },
+    ]);
+    const handles = cdn.nativeCertificates?.["www.reyem.tech"];
+    expect(handles?.certificate).toMatchObject({ arn: { value: "managed-certificate-arn" } });
+    expect(handles?.validation).toMatchObject({
+      certificateArn: { value: "validated-certificate-arn" },
+    });
+    expect(certificateValidations).toMatchObject([
+      {
+        name: "adopt-validation",
+        args: {
+          certificateArn: { value: "managed-certificate-arn" },
+          validationRecordFqdns: [
+            { value: "_validation.www.reyem.tech." },
+            { value: "_validation.alias.example.net." },
+          ],
+          region: "us-east-1",
+        },
+        opts: {
+          provider: cloudFront,
+          dependsOn: [
+            handles?.validationRecords?.["www.reyem.tech"],
+            handles?.validationRecords?.["alias.example.net"],
+          ],
+        },
+      },
+    ]);
+    expect(distributions[0]?.args.viewerCertificate).toMatchObject({
+      acmCertificateArn: { value: "validated-certificate-arn" },
+    });
+    expect(handles?.arn).toBe(handles?.validation?.certificateArn);
+    expect(aliases).toHaveLength(0);
+    for (const resource of [...certificates, ...validationRecords, ...certificateValidations]) {
+      expect(resource.opts).not.toHaveProperty("parent");
+    }
+  });
+
+  it.each(["*.reyem.tech", "*.REYEM.TECH"])(
+    "rejects two managed certificates claiming the same ACM validation record for %s",
+    (secondWildcard) => {
+      const zoneKey = "main";
+      const domains = [
+        { hostname: "www.reyem.tech", wildcard: "*.reyem.tech" },
+        { hostname: "app.reyem.tech", wildcard: secondWildcard },
+      ];
+      expect(() =>
+        createCdn("prod", {
+          ...config,
+          route53Zones: { [zoneKey]: { hostedZoneId: "ZMAIN" } },
+          distributions: domains.map(({ hostname, wildcard }) => ({
+            ...publicDistribution,
+            hostname,
+            certificateArn: undefined,
+            managedCertificate: {
+              subjectAlternativeNames: [wildcard],
+              validationZones: { [hostname]: zoneKey, [wildcard]: zoneKey },
+            },
+          })),
+        })
+      ).toThrow(/reyem\.tech.*www\.reyem\.tech.*app\.reyem\.tech/);
+
+      expect(certificates).toHaveLength(0);
+      expect(validationRecords).toHaveLength(0);
+      expect(distributions).toHaveLength(0);
+      expect(originRequestPolicies).toHaveLength(0);
+    }
+  );
+
+  it("honors explicit certificate names and creates one CNAME for a wildcard and its base domain", () => {
+    const cdn = createCdn("prod", {
+      ...config,
+      route53Zones: { main: { hostedZoneId: "ZMAIN" } },
+      distributions: [
+        {
+          ...publicDistribution,
+          certificateArn: undefined,
+          aliases: ["other.reyem.tech"],
+          managedCertificate: {
+            primaryDomain: "reyem.tech",
+            subjectAlternativeNames: ["*.reyem.tech"],
+            validationZones: { "reyem.tech": "main", "*.reyem.tech": "main" },
+          },
+        },
+      ],
+    });
+
+    expect(certificates[0]?.args).toMatchObject({
+      domainName: "reyem.tech",
+      subjectAlternativeNames: ["*.reyem.tech"],
+      region: "us-east-1",
+    });
+    expect(validationRecords).toHaveLength(1);
+    expect(validationRecords[0]?.args).toMatchObject({
+      name: { value: "_validation.reyem.tech." },
+    });
+    const records = cdn.nativeCertificates?.["www.reyem.tech"]?.validationRecords;
+    expect(records?.["reyem.tech"]).toBeDefined();
+    expect(records?.["reyem.tech"]).toBe(records?.["*.reyem.tech"]);
+  });
+
+  it.each([
+    ["missing validation zone", {}, "validationZones"],
+    ["unknown validation zone", { "www.reyem.tech": "unknown" }, "unknown"],
+  ])(
+    "rejects a managed certificate with a %s before registering resources",
+    (_, validationZones, error) => {
+      expect(() =>
+        createCdn("prod", {
+          ...config,
+          distributions: [
+            {
+              ...publicDistribution,
+              certificateArn: undefined,
+              managedCertificate: { validationZones },
+            },
+          ],
+        })
+      ).toThrow(error);
+
+      expect(certificates).toHaveLength(0);
+      expect(originRequestPolicies).toHaveLength(0);
+    }
+  );
+
+  it("rejects explicit certificate SANs that leave an alias uncovered", () => {
+    expect(() =>
+      createCdn("prod", {
+        ...config,
+        route53Zones: { main: { hostedZoneId: "ZMAIN" } },
+        distributions: [
+          {
+            ...publicDistribution,
+            aliases: ["deep.app.reyem.tech"],
+            certificateArn: undefined,
+            managedCertificate: {
+              subjectAlternativeNames: ["*.reyem.tech"],
+              validationZones: { "www.reyem.tech": "main", "*.reyem.tech": "main" },
+            },
+          },
+        ],
+      })
+    ).toThrow(/deep\.app\.reyem\.tech/);
+
+    expect(certificates).toHaveLength(0);
+  });
+
+  it("rejects wildcard and base domain validation records configured for different zones", () => {
+    expect(() =>
+      createCdn("prod", {
+        ...config,
+        route53Zones: { main: { hostedZoneId: "ZMAIN" }, alternate: { hostedZoneId: "ZOTHER" } },
+        distributions: [
+          {
+            ...publicDistribution,
+            hostname: "reyem.tech",
+            aliases: ["www.reyem.tech"],
+            certificateArn: undefined,
+            managedCertificate: {
+              subjectAlternativeNames: ["*.reyem.tech"],
+              validationZones: { "reyem.tech": "main", "*.reyem.tech": "alternate" },
+            },
+          },
+        ],
+      })
+    ).toThrow(/validationZones/);
+
+    expect(certificates).toHaveLength(0);
+  });
+
+  it.each([false, true])("requires exactly one certificate mode (both: %s)", (both) => {
+    expect(() =>
+      createCdn("prod", {
+        ...config,
+        distributions: [
+          {
+            ...publicDistribution,
+            certificateArn: both ? publicDistribution.certificateArn : undefined,
+            managedCertificate: both ? { validationZones: {} } : undefined,
+          },
+        ],
+      })
+    ).toThrow(/certificateArn.*managedCertificate/);
+  });
+
+  it("publishes host overrides with the selected zone, types, provider, and inherited protection", () => {
+    const route53 = { ref: "global" } as unknown as aws.Provider;
+    const alternate = { ref: "alternate" } as unknown as aws.Provider;
+    const direct = { ref: "direct" } as unknown as aws.Provider;
+    const cdn = createCdn("prod", {
+      ...config,
+      hostedZoneId: undefined,
+      providers: { route53 },
+      route53Zones: {
+        main: { hostedZoneId: "ZMAIN" },
+        alternate: { hostedZoneId: "ZOTHER", provider: alternate },
+      },
+      distributions: [
+        {
+          ...publicDistribution,
+          aliases: ["alias.example.net", "direct.example.org", "excluded.example.org"],
+          dns: {
+            zoneKey: "main",
+            recordTypes: ["A"],
+            protect: true,
+            records: {
+              "alias.example.net": { zoneKey: "alternate", recordTypes: ["AAAA"], protect: false },
+              "direct.example.org": { hostedZoneId: "ZDIRECT", provider: direct },
+              "excluded.example.org": { publish: false },
+            },
+          },
+        },
+      ],
+    });
+
+    expect(aliases.map(({ args, opts }) => [args.name, args.type, args.zoneId, opts])).toEqual([
+      ["www.reyem.tech", "A", "ZMAIN", { provider: route53, protect: true }],
+      ["alias.example.net", "AAAA", "ZOTHER", { provider: alternate, protect: false }],
+      ["direct.example.org", "A", "ZDIRECT", { provider: direct, protect: true }],
+    ]);
+    expect(cdn.aliases).toEqual({
+      "www.reyem.tech": { a: "www.reyem.tech" },
+      "alias.example.net": { aaaa: "alias.example.net" },
+      "direct.example.org": { a: "direct.example.org" },
+    });
+    expect(cdn.nativeDnsRecords?.["alias.example.net"]?.aaaa).toMatchObject({
+      fqdn: "alias.example.net",
+    });
+  });
+
+  it("allows an A-only logical DNS record name override", () => {
+    const cdn = createCdn("prod", {
+      ...config,
+      distributions: [
+        {
+          ...publicDistribution,
+          resourceNames: { dnsRecords: { "www.reyem.tech": { a: "adopt-a-only" } } },
+          dns: { recordTypes: ["A"] },
+        },
+      ],
+    });
+
+    expect(aliases.map(({ name, args }) => [name, args.type])).toEqual([["adopt-a-only", "A"]]);
+    expect(cdn.nativeDnsRecords?.["www.reyem.tech"]?.aaaa).toBeUndefined();
+  });
+
+  it("rejects a misspelled hostname override before creating any resources", () => {
+    expect(() =>
+      createCdn("prod", {
+        ...config,
+        distributions: [
+          {
+            ...publicDistribution,
+            aliases: ["app.reyem.tech"],
+            dns: { records: { "ap.reyem.tech": { publish: false } } },
+          },
+        ],
+      })
+    ).toThrow(/ap\.reyem\.tech.*hostname or alias/);
+
+    expect(aliases).toHaveLength(0);
+    expect(distributions).toHaveLength(0);
+    expect(originRequestPolicies).toHaveLength(0);
+  });
+
+  it("opts an individual alias into publication when the distribution defaults to disabled", () => {
+    createCdn("prod", {
+      ...config,
+      distributions: [
+        {
+          ...publicDistribution,
+          aliases: ["alias.reyem.tech"],
+          dns: { publish: false, records: { "alias.reyem.tech": { publish: true } } },
+        },
+      ],
+    });
+
+    expect(aliases.map(({ args }) => [args.name, args.type, args.zoneId])).toEqual([
+      ["alias.reyem.tech", "A", "Z0123456789EXAMPLE"],
+      ["alias.reyem.tech", "AAAA", "Z0123456789EXAMPLE"],
+    ]);
+  });
+
+  it.each([undefined, { zoneKey: "unknown" }])(
+    "requires a usable zone for an alias published with %j",
+    (dns) => {
+      expect(() =>
+        createCdn("prod", {
+          ...config,
+          hostedZoneId: undefined,
+          distributions: [{ ...publicDistribution, dns }],
+        })
+      ).toThrow(/zoneKey|hostedZoneId/);
+      expect(distributions).toHaveLength(0);
+    }
+  );
+
+  const typedOriginRequestPolicy = {
+    headersConfig: { headerBehavior: "whitelist", headers: { items: ["hOsT", "Accept"] } },
+    cookiesConfig: { cookieBehavior: "none" },
+    queryStringsConfig: { queryStringBehavior: "all" },
+  };
+  const typedResponseHeadersPolicy = {
+    removeHeadersConfig: { items: [{ header: "Server" }] },
+  };
+
+  it("attaches typed default policies and returns the created handles", () => {
+    const cloudFront = { ref: "edge" } as unknown as aws.Provider;
+    const cdn = createCdn("prod", {
+      ...config,
+      vpcOrigin: {
+        type: "alb-vpc",
+        albArn: mockAwsState.alb.arn,
+        albSecurityGroupIds: ["sg-alb-a"],
+      },
+      providers: { cloudFront },
+      distributions: [
+        {
+          ...publicDistribution,
+          originRequestPolicy: typedOriginRequestPolicy,
+          responseHeadersPolicy: typedResponseHeadersPolicy,
+          resourceNames: {
+            originRequestPolicy: "adopt-origin-policy",
+            responseHeadersPolicy: "adopt-response-policy",
+          },
+        },
+      ],
+    });
+
+    expect(originRequestPolicies[1]).toMatchObject({
+      name: "adopt-origin-policy",
+      args: {
+        headersConfig: {
+          value: {
+            ...typedOriginRequestPolicy.headersConfig,
+            headers: { items: ["hOsT", "Accept", "X-Reyem-Client-Host"] },
+          },
+        },
+        cookiesConfig: typedOriginRequestPolicy.cookiesConfig,
+      },
+      opts: { provider: cloudFront },
+    });
+    expect(responseHeadersPolicies[0]).toMatchObject({
+      name: "adopt-response-policy",
+      args: typedResponseHeadersPolicy,
+      opts: { provider: cloudFront },
+    });
+    expect(distributions[0]?.args.defaultCacheBehavior).toMatchObject({
+      originRequestPolicyId: "adopt-origin-policy-id",
+      responseHeadersPolicyId: "adopt-response-policy-id",
+      cachePolicyId: "4135ea2d-6df8-44a3-9df3-4b5a84be39ad",
+    });
+    expect(cdn.nativePolicies?.["www.reyem.tech"]?.originRequestPolicy).toMatchObject({
+      id: "adopt-origin-policy-id",
+    });
+    expect(cdn.nativePolicies?.["www.reyem.tech"]?.responseHeadersPolicy).toMatchObject({
+      id: "adopt-response-policy-id",
+    });
+  });
+
+  it("attaches explicit policy IDs without constructing extra policies", () => {
+    createCdn("prod", {
+      ...config,
+      distributions: [
+        {
+          ...publicDistribution,
+          originRequestPolicyId: "reference-origin",
+          responseHeadersPolicyId: "reference-response",
+        },
+      ],
+    });
+
+    expect(originRequestPolicies).toHaveLength(1);
+    expect(responseHeadersPolicies).toHaveLength(0);
+    expect(distributions[0]?.args.defaultCacheBehavior).toMatchObject({
+      originRequestPolicyId: "reference-origin",
+      responseHeadersPolicyId: "reference-response",
+    });
+  });
+
+  it.each([
+    { originRequestPolicy: typedOriginRequestPolicy, originRequestPolicyId: "reference" },
+    { responseHeadersPolicy: typedResponseHeadersPolicy, responseHeadersPolicyId: "reference" },
+  ])("rejects simultaneous policy definitions and IDs", (policy) => {
+    expect(() =>
+      createCdn("prod", {
+        ...config,
+        distributions: [{ ...publicDistribution, ...policy }],
+      })
+    ).toThrow(/policy|Policy/);
+    expect(originRequestPolicies).toHaveLength(0);
+  });
+
+  it.each(["none", "whitelist", "allExcept"])(
+    "protects private Host forwarding for %s policies",
+    (headerBehavior) => {
+      expect(() =>
+        createCdn("prod", {
+          ...config,
+          vpcOrigin: {
+            type: "alb-vpc",
+            albArn: mockAwsState.alb.arn,
+            albSecurityGroupIds: ["sg-alb-a"],
+          },
+          distributions: [
+            {
+              ...publicDistribution,
+              originRequestPolicy: {
+                ...typedOriginRequestPolicy,
+                headersConfig: {
+                  headerBehavior,
+                  headers: { items: [headerBehavior === "allExcept" ? "HOST" : "Accept"] },
+                },
+              },
+            },
+          ],
+        })
+      ).toThrow(/Host/);
+    }
+  );
+
+  it("preserves the configured client-host header in private whitelist policies", () => {
+    createAwsCloudFront("prod", {
+      ...config,
+      clientHostHeader: "X-Reyem-Verified-Host",
+      vpcOrigin: {
+        type: "alb-vpc",
+        albArn: mockAwsState.alb.arn,
+        albSecurityGroupIds: ["sg-alb-a"],
+      },
+      distributions: [
+        {
+          ...publicDistribution,
+          originRequestPolicy: {
+            ...typedOriginRequestPolicy,
+            headersConfig: { headerBehavior: "whitelist", headers: { items: ["Host"] } },
+          },
+        },
+      ],
+    });
+
+    expect((originRequestPolicies[1]?.args.headersConfig as { value: unknown }).value).toEqual({
+      headerBehavior: "whitelist",
+      headers: { items: ["Host", "X-Reyem-Verified-Host"] },
+    });
+  });
+
+  it("removes the client-host header from private allExcept exclusions", () => {
+    createAwsCloudFront("prod", {
+      ...config,
+      vpcOrigin: {
+        type: "alb-vpc",
+        albArn: mockAwsState.alb.arn,
+        albSecurityGroupIds: ["sg-alb-a"],
+      },
+      distributions: [
+        {
+          ...publicDistribution,
+          originRequestPolicy: {
+            ...typedOriginRequestPolicy,
+            headersConfig: {
+              headerBehavior: "allExcept",
+              headers: { items: ["X-Reyem-Client-Host", "Accept"] },
+            },
+          },
+        },
+      ],
+    });
+
+    expect((originRequestPolicies[1]?.args.headersConfig as { value: unknown }).value).toEqual({
+      headerBehavior: "allExcept",
+      headers: { items: ["Accept"] },
+    });
   });
 
   it("rejects headers CloudFront or Traefik cannot safely carry", () => {

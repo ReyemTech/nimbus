@@ -1,85 +1,291 @@
-# CDN
+# CDN edge management
 
-`createCdn` provisions the trusted CloudFront edge used by applications that opt into the
-edge-trust middleware. Each distribution has one primary `hostname` and may have additional
-CloudFront `aliases`. Public custom origins keep the existing static client-host header. Private
-VPC origins forward the viewer `Host`, allowing one Traefik ALB or NLB to route aliases by hostname.
-Nimbus also associates a viewer-request CloudFront Function that overwrites the trusted client-host
-header from the viewer `Host`, preserving the edge-trust boundary for private origins.
+`createCdn(name, config)` creates CloudFront distributions for public application hostnames.
+It can use public custom origins or create one Nimbus-managed CloudFront VPC Origin backed by an
+existing private ALB/NLB and shared by the distributions in that call. Callers provide the ALB/NLB
+ARN; there is no input for a caller-created CloudFront VPC Origin ID. For private origins, Nimbus
+preserves the viewer `Host`, so one Traefik NLB can route several application hostnames. The
+ALB/NLB, listener, targets, and Traefik routes remain caller-owned.
 
-Public custom origins use an origin request policy that excludes `Host`, forward CloudFront
-viewer-address and geo headers, and add the configured static client-host header. Private VPC
-origins forward the viewer `Host` so Traefik can route aliases. Every origin request includes
-the configured origin secret. `hostedZoneId` creates both Route 53 `A` and `AAAA` aliases for
-every distribution; the cluster-managed origin DNS remains out of scope.
+## Shared private NLB and hostname routing
 
-## Private EKS ALB through CloudFront VPC Origins
+```typescript
+import * as pulumi from "@pulumi/pulumi";
+import * as aws from "@pulumi/aws";
+import { createCdn } from "@reyemtech/nimbus";
 
-Set `vpcOrigin` on the CDN config with the ARN of an existing internal Application Load
-Balancer. Nimbus creates one CloudFront VPC Origin shared by all configured distributions,
-looks up the ALB's region, subnets, and security groups, validates the VPC Origin prerequisites,
-and allows the AWS-managed `CloudFront-VPCOrigins-Service-SG` into the selected ALB security
-group(s). The ALB, listener, target groups, and Traefik routing remain owned by the caller.
+const config = new pulumi.Config();
+const platform = new pulumi.StackReference(config.require("platformStack"));
+const cloudFrontProvider = new aws.Provider("cloudfront", { region: "us-east-1" });
+const route53Provider = new aws.Provider("public-dns", { region: "us-east-1" });
+const disabled = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"; // AWS CachingDisabled
 
-Use `aliases` to attach several app hostnames to a distribution that targets the same Traefik
-ALB. Private-origin requests forward the viewer `Host` header so Traefik can select the app.
-The ACM certificate must cover the primary hostname and every alias. The `originSecretHeader`
-continues to be added to requests; Traefik can use it to reject requests that bypass the edge.
+createCdn("apps", {
+  cloud: "aws",
+  route53Zones: {
+    reyem: { hostedZoneId: config.require("publicZoneId"), provider: route53Provider },
+  },
+  providers: { cloudFront: cloudFrontProvider },
+  vpcOrigin: {
+    type: "nlb-vpc",
+    nlbArn: platform.requireOutput("traefikNlbArn"),
+    nlbSecurityGroupIds: [platform.requireOutput("traefikNlbSecurityGroupId")],
+    httpPort: 80,
+  },
+  originAuth: { headerName: "X-Reyem-Origin-Secret", value: config.requireSecret("originSecret") },
+  distributions: [
+    {
+      hostname: "app1.example.com",
+      aliases: ["app2.example.com"],
+      certificateArn: config.require("certificateArn"),
+      dns: { zoneKey: "reyem" },
+      cachePolicyId: disabled,
+      allowedMethods: ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"],
+      cachedMethods: ["GET", "HEAD"],
+      viewerProtocolPolicy: "redirect-to-https",
+      orderedCacheBehaviors: [
+        {
+          pathPattern: "/assets/*",
+          cachePolicyId: "658327ea-f89d-4fab-a63d-7e88639e58f6", // AWS CachingOptimized; opt in only after verification
+          allowedMethods: ["GET", "HEAD"],
+          cachedMethods: ["GET", "HEAD"],
+        },
+      ],
+    },
+  ],
+});
+```
 
-Private origins default to the AWS managed CachingDisabled cache policy. Dynamic, session,
-authorization-dependent, or personalized routes should stay uncached unless the cache key and
-origin request policy account for every request value that changes the response. If you set a
-custom `originRequestPolicyId` for a private origin, it must forward viewer `Host` for Traefik
-routing and the derived `clientHostHeader` for edge-trust verification.
-For HTTPS-only or match-viewer origins, the ALB's trusted TLS certificate must cover each
-forwarded host alias.
-You can override cache policy, origin request policy, allowed methods, cached methods, and
-viewer protocol policy on the distribution or individual ordered behaviors. Ordered behavior
-values override distribution values. Public custom origins retain their previous optimized
-cache policy, trusted-edge origin request policy, and redirect-to-HTTPS defaults.
+The same VPC Origin routes `app1.example.com` and `app2.example.com` through Traefik. Nimbus
+forwards viewer `Host` for private origins; ensure Traefik has a route for every hostname and
+the certificate covers the primary name and aliases. Nimbus-managed typed private-origin
+`originRequestPolicy` definitions preserve `Host` and the configured `clientHostHeader`, adding
+them to a whitelist or removing them from an `allExcept` exclusion list as needed. If you supply
+an external `originRequestPolicyId`, that policy is opaque to Nimbus and must forward both
+headers, plus `viewerIpHeader` when configured. The provider, load balancer, and external policy
+stay caller-owned as configured.
 
-The ALB must be internal and use private subnets with available IPv4 addresses. Its region must
-support CloudFront VPC Origins, and its subnets cannot be in AWS's excluded AZs. Nimbus adds
-ingress to a single attached ALB security group automatically; if the ALB has multiple security
-groups, set `albSecurityGroupIds` to the attached group(s) Nimbus should update.
+## Cache and behavior safety
 
-The Pulumi stack managing Nimbus owns the VPC Origin, ALB ingress rule(s), CloudFront
-distributions, and Route 53 aliases. The stack that created the EKS ALB continues to own the
-ALB and its listeners/security groups; Nimbus does not delete or replace them.
+Omitting `cachePolicyId` preserves the legacy defaults: public custom origins use AWS
+`CachingOptimized`; private VPC Origins use AWS `CachingDisabled`. Dynamic, authenticated,
+session-dependent, and personalized application routes must stay disabled unless the owner has
+verified that the route is safe to cache and that the cache key includes every request value
+that changes its response. A path name such as `/assets/*` does not establish that safety.
+The example's static path is an explicit opt-in; use a known cache policy and verify its key,
+TTL, and response semantics before enabling it.
 
-The deploying identity needs permission to manage CloudFront VPC Origins, CloudFront Functions,
-and distributions; read the load balancer and VPC subnet, route table, internet gateway, and
-security-group metadata; add and remove security-group ingress rules; and manage Route 53 aliases.
-On first use in an account, AWS may also need permission to create the
-`AWSServiceRoleForCloudFrontVPCOrigin` service-linked role. Nimbus adds ingress rules and does
-not remove existing ALB security-group rules; keep any non-CloudFront access you intend to retain
-explicit in the platform stack.
+A cache policy controls the cache key and TTL. An origin request policy controls which viewer
+headers, cookies, and query strings are sent to the origin; forwarding a value does not
+automatically add it to the cache key. In particular, forwarding viewer IP or identity while
+caching a personalized response can serve one user's response to another.
 
-## Private EKS NLB through CloudFront VPC Origins
+Use distribution-level `cachePolicyId`, `originRequestPolicyId` or typed `originRequestPolicy`,
+and `responseHeadersPolicyId` or typed `responseHeadersPolicy` for the default behavior. An
+ordered behavior can set the same options, `allowedMethods`, `cachedMethods`, and
+`viewerProtocolPolicy`; its values take precedence over distribution values. Cached methods
+must be included in allowed methods. Nimbus's legacy method defaults and `redirect-to-https`
+viewer protocol are retained when omitted. A caller-supplied policy ID is opaque to Nimbus; for a
+private origin it must preserve viewer Host and `clientHostHeader`, and when viewer IP is enabled
+it must forward that configured header.
 
-Set `vpcOrigin.type` to `"nlb-vpc"` and provide the ARN of an existing internal IPv4 NLB.
-Nimbus checks its region, AZs, subnets, security groups, and every listener; any TLS listener
-is rejected because CloudFront VPC Origins do not support it. NLB origins use
-`originProtocolPolicy: "http-only"` and default to HTTP port 80. Nimbus adds only an ingress
-rule from `CloudFront-VPCOrigins-Service-SG` to the selected NLB security group.
+### Public custom origin
 
-The AWS Load Balancer Controller can create one internal NLB from Traefik's Kubernetes
-`Service` of type `LoadBalancer`. Export that NLB ARN and security-group ID from the platform
-stack, then pass them to Nimbus. Multiple app aliases share the same VPC Origin and NLB;
-CloudFront forwards the viewer `Host` so Traefik routes to the right app. The request path is
-viewer HTTPS → CloudFront-to-NLB HTTP → Traefik HTTP.
+For a public custom origin, set `originDomainName` and use a disabled cache policy for dynamic
+routes. The legacy public-origin default remains `CachingOptimized` when `cachePolicyId` is
+omitted; leave it omitted only when the content is verified cache-safe. Dynamic, authenticated,
+and personalized content should explicitly use `CachingDisabled`.
 
-When using the controller's `aws-load-balancer-security-groups` annotation, attach a dedicated
-NLB security group with only the ingress you intend to allow. The controller then stops
-managing the NLB's frontend ingress rules; Nimbus adds the CloudFront service-managed group
-rule and leaves any other existing ingress intact. Enable
-`aws-load-balancer-manage-backend-security-group-rules` so the controller still opens the
-required target security-group rules. Keep the NLB Service and its security group in the
-platform stack; Nimbus owns the VPC Origin and its CloudFront ingress rule.
+```typescript
+createCdn("public-app", {
+  cloud: "aws",
+  originAuth: {
+    headerName: "X-Reyem-Origin-Secret",
+    value: config.requireSecret("originSecret"),
+  },
+  distributions: [
+    {
+      hostname: "app.example.com",
+      originDomainName: config.require("originDomainName"),
+      certificateArn: config.require("cloudFrontCertificateArn"),
+      dns: { publish: false },
+      cachePolicyId: "4135ea2d-6df8-44a3-9df3-4b5a84be39ad", // CachingDisabled
+      orderedCacheBehaviors: [
+        {
+          pathPattern: "/api/*",
+          cachePolicyId: "4135ea2d-6df8-44a3-9df3-4b5a84be39ad", // CachingDisabled
+        },
+      ],
+    },
+  ],
+});
+```
 
-The NLB must use private eligible subnets with available IPv4 space and a VPC internet gateway,
-must be in a supported region/AZ, must have a security group attached, and must not have a TLS
-listener or dual-stack addressing. The Pulumi runner also needs ELBv2 `DescribeListeners` access
-using the AWS SDK's standard credential chain, in addition to the CloudFront and EC2 permissions
-described above. If a Pulumi AWS provider uses a custom `assumeRole`, the SDK preflight needs
-equivalent AWS credentials.
+## Optional viewer IP header
+
+Set `viewerIpHeader: "X-App-Viewer-IP"` on a distribution to enable a viewer-request CloudFront
+Function. It overwrites that header on each request using `event.viewer.ip`; it does not trust
+the incoming value, edit `X-Forwarded-For`, or add the header to the cache key. The header name
+must be a valid HTTP token and cannot be reserved or collide with Nimbus's client-host or
+origin-auth header. Configure the application separately to consume it (for example, through
+its supported `CLIENT_IP_HEADER` setting) and keep personalized routes uncached. Nimbus does
+not change application versions or configuration. With a caller-owned origin request policy,
+the caller must ensure the header is forwarded.
+
+## Certificates and DNS ownership
+
+Use `certificateArn` for an existing certificate, including certificates whose validation DNS
+is owned by another provider or stack. Publish aliases with `dns.zoneKey` referencing a
+`route53Zones` entry, or use `hostedZoneId` for the legacy global-zone behavior. Zones may each
+select a `provider`; `providers.route53` is the fallback. Per-host overrides go under
+`dns.records`, keyed by the primary hostname or one of its aliases. Set `publish: false` to leave
+viewer DNS caller-owned. Alias records publish A and AAAA by default; `recordTypes` can select
+one family.
+
+For Nimbus-managed ACM, omit `certificateArn` and set `managedCertificate` with a zone key for
+each certificate domain:
+
+```typescript
+managedCertificate: {
+  validationZones: {
+    "app1.example.com": "reyem",
+    "app2.example.com": "reyem",
+  },
+}
+```
+
+By default the primary domain is `hostname` and SANs are the distribution aliases. ACM is
+created in `us-east-1`; Nimbus writes DNS validation records through the selected zone providers
+and waits for validation. Explicit `primaryDomain` and `subjectAlternativeNames` are available
+for wildcard or shared certificates. Each validation CNAME for a domain and zone must have one
+owner: one `createCdn` call must own it. The call rejects duplicate validation-record ownership
+inside itself; across separate calls, reuse the existing certificate ARN when domains overlap.
+Alias publication and certificate validation are separate choices and can use different zones.
+
+## State-safe adoption
+
+Existing distributions are direct stack-root Pulumi resources. Nimbus does not add a
+`ComponentResource` parent, and existing logical names remain the defaults. For an imported or
+protected distribution, retain its provider, exact resource names, certificate ARN, aliases,
+VPC Origin association, DNS record names and targets, and protection flags. Use
+`resourceNames` only when needed to match the actual existing logical names in state; do not
+rename resources as part of adoption. Keep each attached VPC Origin and its topology; do not
+consolidate origins while adopting distributions.
+
+Different configured hostnames that normalize to the same derived Pulumi resource-name slug
+are rejected during validation before resource registration. Choose non-colliding hostnames or
+review the hostname set before deployment.
+
+Nimbus preserves its existing derived-name defaults when these fields are omitted. For adoption,
+pass the prior physical endpoint name and origin ID when they differ from those defaults. The
+Pulumi logical name `resourceNames.vpcOrigin` controls the stack-root URN. The CloudFront VPC
+Origin physical name is `vpcOrigin.endpointName`; the CloudFront origin ID referenced by the
+distribution and its behaviors is `distributions[].originId`. These identify different resources
+and must be matched independently. `tags` also applies to the managed VPC Origin.
+
+An explicit `vpcOrigin.endpointName` must be non-empty and contain only ASCII letters, digits,
+hyphens, or underscores. Nimbus passes an explicit value unchanged; it may exceed 64 characters.
+Only the omitted, derived default retains Nimbus's legacy 64-character truncation.
+
+### Match existing logical names
+
+`resourceNames` maps directly to the name overrides in the API. For the legacy
+`deployPublicCloudFront` helper with `prefix = "signudoc"`, preserve the following Pulumi names
+when those resources are present in the consumer stack:
+
+| Existing helper resource name                                   | Nimbus override                                                                  |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `signudoc-cloudfront-vpc-origin` (Pulumi logical name)          | `ICdnConfig.resourceNames.vpcOrigin`                                             |
+| `${clusterName}-signudoc-vpc-origin` (CloudFront endpoint name) | `ICdnConfig.vpcOrigin.endpointName`                                              |
+| `signudoc-cac-1-traefik-origin` (CloudFront origin ID)          | `IEdgeDistributionConfig.originId`                                               |
+| `signudoc-cloudfront-origin-request`                            | `ICdnConfig.resourceNames.originRequestPolicy`                                   |
+| `signudoc-cloudfront-certificate`                               | `IEdgeDistributionConfig.resourceNames.managedCertificate`                       |
+| `signudoc-cloudfront-certificate-validation`                    | `IEdgeDistributionConfig.resourceNames.certificateValidation`                    |
+| `signudoc-cloudfront-certificate-dns`                           | `IEdgeDistributionConfig.resourceNames.certificateValidationRecords[certDomain]` |
+| `signudoc-cloudfront-distribution`                              | `IEdgeDistributionConfig.resourceNames.distribution`                             |
+| `signudoc-cloudfront-production-dns`                            | `IEdgeDistributionConfig.resourceNames.dnsRecords[host].a`                       |
+
+The DNS helper above creates an A record only. Configure only its `a` override; the AAAA record
+remains unpublished and caller-owned. Do not invent an existing AAAA name or create an AAAA
+record as part of adoption. The same rule applies to imported ReyemTech DNS records: only
+configure overrides for records that actually exist in the stack state. The known names map as
+follows:
+
+| Imported record                 | `resourceNames.dnsRecords` override                               |
+| ------------------------------- | ----------------------------------------------------------------- |
+| `reyemtech-www-reyem-tech-a`    | `{ "www.reyem.tech": { a: "reyemtech-www-reyem-tech-a" } }`       |
+| `reyemtech-www-reyem-tech-aaaa` | `{ "www.reyem.tech": { aaaa: "reyemtech-www-reyem-tech-aaaa" } }` |
+| `reyemtech-lp-reyem-tech-a`     | `{ "lp.reyem.tech": { a: "reyemtech-lp-reyem-tech-a" } }`         |
+| `reyemtech-lp-reyem-tech-aaaa`  | `{ "lp.reyem.tech": { aaaa: "reyemtech-lp-reyem-tech-aaaa" } }`   |
+
+Use these nested maps in the matching configuration fields. `<certDomain>` and `<host>` below
+stand for the exact certificate domain and hostname keys, not literal key names:
+
+```typescript
+const clusterName = config.require("clusterName");
+
+const signudocResourceNames = {
+  vpcOrigin: "signudoc-cloudfront-vpc-origin",
+  originRequestPolicy: "signudoc-cloudfront-origin-request",
+};
+
+const signudocVpcOrigin = {
+  type: "nlb-vpc" as const,
+  endpointName: `${clusterName}-signudoc-vpc-origin`,
+  nlbArn: platform.requireOutput("traefikNlbArn"),
+  nlbSecurityGroupIds: [platform.requireOutput("traefikNlbSecurityGroupId")],
+  httpPort: 80,
+};
+
+const signudocDistributionResourceNames = {
+  managedCertificate: "signudoc-cloudfront-certificate",
+  certificateValidation: "signudoc-cloudfront-certificate-validation",
+  certificateValidationRecords: {
+    "<certDomain>": "signudoc-cloudfront-certificate-dns",
+  },
+  distribution: "signudoc-cloudfront-distribution",
+  dnsRecords: {
+    "<host>": { a: "signudoc-cloudfront-production-dns" },
+  },
+};
+
+const reyemtechDistributionResourceNames = {
+  dnsRecords: {
+    "www.reyem.tech": {
+      a: "reyemtech-www-reyem-tech-a",
+      aaaa: "reyemtech-www-reyem-tech-aaaa",
+    },
+    "lp.reyem.tech": {
+      a: "reyemtech-lp-reyem-tech-a",
+      aaaa: "reyemtech-lp-reyem-tech-aaaa",
+    },
+  },
+};
+
+const signudocDistributionConfig = {
+  originId: "signudoc-cac-1-traefik-origin",
+  dns: { recordTypes: ["A"] }, // preserve the helper's A-only publication
+  resourceNames: signudocDistributionResourceNames,
+};
+```
+
+The existing global `hostedZoneId` (or the matching zone configuration) still determines where
+that A alias is published. `recordTypes: ["A"]` is required here because the API otherwise
+defaults alias publication to both A and AAAA.
+
+Resources or address-family records missing from the legacy helper are caller-owned and must
+not be introduced as part of adoption. In particular, the signudoc DNS config publishes A only;
+the imported ReyemTech entries above include both existing address families. Apply overrides only after confirming each matching
+logical name and physical resource in that consumer stack. Then run `pulumi preview --diff` and
+gate apply on preserving existing resource identities, DNS targets, certificate, aliases, and
+origin associations; review and resolve any replacement, deletion, or unplanned record first.
+
+Before applying a consumer change, run `pulumi preview --diff` in that consumer stack. Inspect
+the full diff for distribution or record replacements/deletions, changed alias targets,
+certificate swaps, and VPC Origin changes. Stop and resolve any unintended change before
+applying. This preview is a required consumer-side check; it is not run against a live stack by
+this package documentation.
+
+Moving from an existing public custom origin to a shared private VPC Origin is a separate,
+deliberate migration. Do not combine it with importing existing distributions if it changes
+origin identity or associations; stage and review the traffic transition independently.

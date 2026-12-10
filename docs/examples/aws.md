@@ -724,3 +724,111 @@ TXT records, are removed. For existing zones, set `associateClusterVpc: true`
 only when Nimbus should manage the association. Cert-manager DNS-01 validation
 can use the public authoritative zone for a publicly registered domain even
 when the application's A/CNAME record is private.
+
+## CloudFront certificates, policies, and safe adoption
+
+`createCdn` creates a Nimbus-managed CloudFront VPC Origin from the existing private Traefik NLB
+and can share it among several distributions. It accepts the NLB ARN, not an existing CloudFront
+VPC Origin ID. A single distribution can also serve several hostnames using `aliases`; private-origin requests
+retain viewer `Host`, so Traefik selects the matching application route. See the runnable
+[NLB example above](#shared-private-traefik-nlb-with-http-vpc-origin). Dynamic, authenticated,
+session-dependent, or personalized routes must use `CachingDisabled` unless the application
+owner has verified the route and its cache key. Omitted cache policy retains the compatibility
+default: public custom origins use `CachingOptimized`, private VPC Origins use `CachingDisabled`.
+A static path may opt into `CachingOptimized` explicitly only after confirming its responses are
+public and its cache key captures all response-varying inputs. Cache policies define cache keys
+and TTLs; origin request policies define values forwarded to the origin. Forwarding a value does
+not add it to the cache key.
+
+The existing-certificate form leaves ACM ownership with the caller. Route 53 aliases can use
+separate zones and providers; `dns.records` can override publication by hostname. `publish: false`
+leaves viewer DNS untouched. This example uses one zone and the existing certificate form from
+the NLB example:
+
+```typescript
+import * as aws from "@pulumi/aws";
+
+const publicDnsProvider = new aws.Provider("public-dns", { region: "us-east-1" });
+const secondaryDnsProvider = new aws.Provider("secondary-dns", { region: "us-east-1" });
+
+createCdn("app", {
+  cloud: "aws",
+  route53Zones: {
+    public: { hostedZoneId: config.require("publicZoneId"), provider: publicDnsProvider },
+    secondary: { hostedZoneId: config.require("secondaryZoneId"), provider: secondaryDnsProvider },
+  },
+  vpcOrigin: {
+    type: "nlb-vpc",
+    nlbArn: platform.requireOutput("traefikNlbArn"),
+    nlbSecurityGroupIds: [platform.requireOutput("traefikNlbSecurityGroupId")],
+    httpPort: 80,
+  },
+  distributions: [
+    {
+      hostname: "app.example.com",
+      aliases: ["app.secondary.example.net"],
+      certificateArn: config.require("cloudFrontCertificateArn"),
+      dns: {
+        zoneKey: "public",
+        records: { "app.secondary.example.net": { zoneKey: "secondary" } },
+      },
+      cachePolicyId: "4135ea2d-6df8-44a3-9df3-4b5a84be39ad", // CachingDisabled
+      responseHeadersPolicyId: config.require("responseHeadersPolicyId"),
+      orderedCacheBehaviors: [
+        {
+          pathPattern: "/assets/*",
+          cachePolicyId: "658327ea-f89d-4fab-a63d-7e88639e58f6", // CachingOptimized, explicit opt-in
+          responseHeadersPolicyId: config.require("staticResponseHeadersPolicyId"),
+          allowedMethods: ["GET", "HEAD"],
+          cachedMethods: ["GET", "HEAD"],
+        },
+      ],
+    },
+  ],
+});
+```
+
+A managed certificate is an alternative: omit `certificateArn` and configure
+`managedCertificate.validationZones` with a `route53Zones` key for every certificate domain.
+Nimbus creates ACM in `us-east-1`, publishes validation CNAMEs using each zone's provider, and
+waits for validation. The primary domain defaults to `hostname`; SANs default to `aliases`.
+
+```typescript
+managedCertificate: {
+  validationZones: {
+    "app.example.com": "public",
+    "app.secondary.example.net": "secondary",
+  },
+},
+```
+
+One `createCdn` call must own each ACM validation CNAME for a domain and zone. The API rejects
+multiple owners for that record within the same call. Across separate calls with overlapping
+certificate domains, reuse the already-managed `certificateArn`; do not create another
+independent validation-record owner. Route 53 alias publication is separate and can be disabled
+or assigned to a different zone.
+
+`viewerIpHeader` is optional and off by default. When configured, a viewer-request Function
+replaces the named header with CloudFront `event.viewer.ip`. It does not modify `X-Forwarded-For`
+or cache keys. The header must be a valid HTTP token and cannot use reserved names/prefixes or
+collide with Nimbus's client-host or origin-auth header. Configure the application separately to
+consume it, for example with its supported `CLIENT_IP_HEADER` setting; Nimbus does not upgrade
+or reconfigure the application. Keep responses personalized by viewer IP uncached. Any external
+origin request policy ID must forward viewer `Host` for private Traefik routing and the viewer-IP
+header when enabled. A Nimbus-managed typed origin request policy includes the required headers.
+
+### Adopt distributions already in Pulumi state
+
+For an imported or protected distribution, keep it at the stack root with the same resource type,
+provider, and logical name. Root resource names remain the defaults; set `resourceNames` only to
+match names that already exist in that stack's state. Preserve protection, certificate ARN,
+aliases, DNS record names and targets, and each attached VPC Origin and its topology. Do not
+consolidate origins during adoption. Do not use a changed origin identity as part of an import.
+Moving an existing public custom origin to a shared private VPC Origin is a separate, deliberate
+migration that requires its own traffic and association plan.
+
+Before apply, run `pulumi preview --diff` in the consumer stack and inspect for distribution or
+DNS record replacements/deletions, alias target changes, certificate swaps, and VPC Origin
+association changes. Resolve every unintended diff before apply. Protected resources should
+remain protected. Nimbus documentation and package work do not run a live consumer preview or
+change AWS, ACM, CloudFront, or DNS.

@@ -98,7 +98,7 @@ See [standalone examples](examples/standalone.md#pod-disruption-budget) for poli
 
 Examples are split by provider and use case:
 
-- [AWS](examples/aws.md): EKS, add-ons, autoscaling, tagging, and CloudFront private origins.
+- [AWS](examples/aws.md): EKS, add-ons, autoscaling, tagging, CloudFront private origins, certificates, cache policies, and safe adoption.
 - [Azure](examples/azure.md): AKS and Azure resources.
 - [Multi-cloud](examples/multi-cloud.md): coordinated AWS and Azure stacks.
 - [Standalone](examples/standalone.md): resources without cluster creation and state backend.

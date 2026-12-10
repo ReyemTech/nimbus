@@ -196,6 +196,15 @@ on each selected load-balancer security group and the effective origin port or p
 Use `httpPort` for an NLB. For an ALB, allow the ports configured for the chosen
 `originProtocolPolicy`.
 
+When switching an existing origin from Nimbus-managed ingress to external ingress, Nimbus
+stops declaring its existing `aws.ec2.SecurityGroupRule` resources. Pulumi may therefore plan
+to delete those rules, which can interrupt origin traffic. Before applying the transition,
+preserve or adopt each existing rule under caller ownership while retaining its Pulumi URN
+in the same stack, or otherwise keep the existing AWS rule in place while caller-owned rule
+resources are established. The external-ingress option does not transfer the rule's Pulumi
+state. Inspect the preview and do not apply while it shows an existing ingress rule planned
+for deletion; first arrange for that rule to remain managed or otherwise retained.
+
 Pass existing same-stack Pulumi rule resources as `dependencies` so each CloudFront
 distribution waits for those rules and the VPC Origin. For example, use the caller's existing
 `albIngressRule` in the `vpcOrigin` config.

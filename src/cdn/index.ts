@@ -26,4 +26,5 @@ export type {
   CloudFrontAllowedMethod,
   CloudFrontCachedMethod,
   CloudFrontViewerProtocolPolicy,
+  CloudFrontVpcOriginSecurityGroupIngress,
 } from "./interfaces";

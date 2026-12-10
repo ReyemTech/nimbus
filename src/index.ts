@@ -128,6 +128,7 @@ export type {
   CloudFrontAllowedMethod,
   CloudFrontCachedMethod,
   CloudFrontViewerProtocolPolicy,
+  CloudFrontVpcOriginSecurityGroupIngress,
 } from "./cdn";
 
 // Edge trust

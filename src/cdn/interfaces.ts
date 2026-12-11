@@ -90,6 +90,8 @@ export type IEdgeVpcOriginConfig = IEdgeVpcAlbOriginConfig | IEdgeVpcNlbOriginCo
 export interface IEdgeOrderedCacheBehavior {
   /** CloudFront path pattern, for example `/booking-confirmed*`. */
   readonly pathPattern: string;
+  /** Whether CloudFront compresses responses for this path. */
+  readonly compress?: boolean;
   /** Cache policy ID, including an AWS managed policy or an IaC-created custom policy. */
   readonly cachePolicyId?: pulumi.Input<string>;
   /** Optional origin request policy ID. Caller-owned policies for private origins must forward Host, clientHostHeader, and viewerIpHeader when configured. */
@@ -176,6 +178,8 @@ export interface IEdgeDistributionResourceNames {
 export interface IEdgeDistributionConfig {
   /** Public hostname served by this distribution. */
   readonly hostname: string;
+  /** Optional CloudFront comment retained when adopting an existing distribution. */
+  readonly comment?: string;
   /** Native CloudFront origin ID. Defaults to the existing derived hostname name. */
   readonly originId?: string;
   /** HTTPS public custom-origin hostname, normally the cluster-only origin hostname. */
@@ -208,6 +212,10 @@ export interface IEdgeDistributionConfig {
   readonly cachedMethods?: ReadonlyArray<CloudFrontCachedMethod>;
   /** Optional viewer protocol policy. */
   readonly viewerProtocolPolicy?: CloudFrontViewerProtocolPolicy;
+  /** Whether CloudFront compresses responses for the default behavior. */
+  readonly compress?: boolean;
+  /** Tags applied only to this distribution, overriding global tags and generated defaults. */
+  readonly tags?: Readonly<Record<string, string>>;
   /** Path-specific CloudFront behaviors evaluated before the default behavior. */
   readonly orderedCacheBehaviors?: ReadonlyArray<IEdgeOrderedCacheBehavior>;
   /** Inject the viewer's IP into this header at the edge. Caller-supplied origin policy IDs must forward it. */

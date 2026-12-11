@@ -294,6 +294,7 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
       distribution.resourceNames?.distribution ?? resourceName,
       {
         aliases: hostnames,
+        ...(distribution.comment !== undefined ? { comment: distribution.comment } : {}),
         enabled: true,
         isIpv6Enabled: true,
         origins: [
@@ -317,6 +318,7 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
           allowedMethods: [...defaultAllowedMethods],
           cachedMethods: [...defaultCachedMethods],
           cachePolicyId: defaultCachePolicyId,
+          ...(distribution.compress !== undefined ? { compress: distribution.compress } : {}),
           originRequestPolicyId: defaultOriginRequestPolicyId,
           responseHeadersPolicyId: defaultResponseHeadersPolicyId,
           targetOriginId: originId,
@@ -348,6 +350,7 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
             allowedMethods: [...(behavior.allowedMethods ?? defaultAllowedMethods)],
             cachedMethods: [...(behavior.cachedMethods ?? defaultCachedMethods)],
             cachePolicyId: behavior.cachePolicyId ?? defaultCachePolicyId,
+            ...(behavior.compress !== undefined ? { compress: behavior.compress } : {}),
             originRequestPolicyId:
               behavior.originRequestPolicyId ??
               behaviorOriginRequestPolicy?.id ??
@@ -370,7 +373,7 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
           minimumProtocolVersion: "TLSv1.2_2021",
           sslSupportMethod: "sni-only",
         },
-        tags: { ...(config.tags ?? {}), Name: resourceName },
+        tags: { Name: resourceName, ...(config.tags ?? {}), ...(distribution.tags ?? {}) },
       },
       {
         ...cloudFrontOptions,

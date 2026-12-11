@@ -1431,6 +1431,7 @@ describe("createAwsCloudFront", () => {
   });
 
   it("composes custom code with private-origin client host and viewer-IP headers", () => {
+    const code = 'var value = `first\nsecond`;\nrequest.uri = request.uri + "-rewritten";';
     createAwsCloudFront("prod", {
       ...config,
       vpcOrigin: {
@@ -1441,7 +1442,7 @@ describe("createAwsCloudFront", () => {
       distributions: [
         {
           ...publicDistribution,
-          viewerRequestFunction: { code: 'request.uri = request.uri + "-rewritten";' },
+          viewerRequestFunction: { code },
           viewerIpHeader: "X-Reyem-Viewer-IP",
           orderedCacheBehaviors: [{ pathPattern: "/api/*" }],
         },
@@ -1450,6 +1451,7 @@ describe("createAwsCloudFront", () => {
 
     expect(cloudFrontFunctions).toHaveLength(1);
     const functionCode = cloudFrontFunctions[0]?.args.code as string;
+    expect(functionCode).toContain(code);
     expect(functionCode).toContain('request.uri = request.uri + "-rewritten";');
     expect(functionCode).toContain(
       'request.headers["x-reyem-client-host"] = { value: request.headers.host.value };'

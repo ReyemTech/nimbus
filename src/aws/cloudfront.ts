@@ -1571,10 +1571,6 @@ function composeViewerRequestFunctionCode(
   clientHostHeader: string,
   viewerIpHeader?: string
 ): string {
-  const customLines = customCode
-    .split(/\r?\n/)
-    .map((line) => `    ${line}`)
-    .join("\n");
   const clientHostAssignment = privateOrigin
     ? `  request.headers[${JSON.stringify(clientHostHeader.toLowerCase())}] = { value: request.headers.host.value };\n`
     : "";
@@ -1582,7 +1578,7 @@ function composeViewerRequestFunctionCode(
     ? `  request.headers[${JSON.stringify(viewerIpHeader.toLowerCase())}] = { value: event.viewer.ip };\n`
     : "";
 
-  return `function handler(event) {\n  var request = event.request;\n  var customResponse = (function(event, request) {\n${customLines}\n  })(event, request);\n  if (customResponse && customResponse.statusCode !== undefined) return customResponse;\n${clientHostAssignment}${viewerIpAssignment}  return request;\n}`;
+  return `function handler(event) {\n  var request = event.request;\n  var customResponse = (function(event, request) {\n${customCode}\n  })(event, request);\n  if (customResponse && customResponse.statusCode !== undefined) return customResponse;\n${clientHostAssignment}${viewerIpAssignment}  return request;\n}`;
 }
 
 function toCloudFrontFunctionName(candidate: string): string {

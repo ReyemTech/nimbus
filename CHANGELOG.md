@@ -1,3 +1,15 @@
+# [3.33.0](https://github.com/ReyemTech/nimbus/compare/v3.32.0...v3.33.0) (2026-12-11)
+
+
+### Bug Fixes
+
+* **cdn:** preserve viewer function snippet source ([d8de2b2](https://github.com/ReyemTech/nimbus/commit/d8de2b264df5d7f322f63536458c5255436d5e32))
+
+
+### Features
+
+* **cdn:** support custom viewer request functions ([f1c8160](https://github.com/ReyemTech/nimbus/commit/f1c8160d8a2169e32ae4133c0d14355339ffdf7a))
+
 # [3.32.0](https://github.com/ReyemTech/nimbus/compare/v3.31.0...v3.32.0) (2026-12-11)
 
 

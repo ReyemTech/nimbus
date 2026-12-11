@@ -1,3 +1,10 @@
+# [3.32.0](https://github.com/ReyemTech/nimbus/compare/v3.31.0...v3.32.0) (2026-12-11)
+
+
+### Features
+
+* **cdn:** preserve adopted CloudFront settings ([4999ff5](https://github.com/ReyemTech/nimbus/commit/4999ff50a7012c02fb4e60fa7a527accfe9062cd))
+
 # [3.31.0](https://github.com/ReyemTech/nimbus/compare/v3.30.0...v3.31.0) (2026-12-10)
 
 

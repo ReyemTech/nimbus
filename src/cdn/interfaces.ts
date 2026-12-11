@@ -165,6 +165,8 @@ export interface IEdgeResourceNames {
 export interface IEdgeDistributionResourceNames {
   readonly distribution?: string;
   readonly clientIpFunction?: string;
+  /** Pulumi logical name for caller-configured composed viewer-request logic. */
+  readonly viewerRequestFunction?: string;
   readonly responseHeadersPolicy?: string;
   readonly originRequestPolicy?: string;
   readonly managedCertificate?: string;
@@ -220,6 +222,17 @@ export interface IEdgeDistributionConfig {
   readonly orderedCacheBehaviors?: ReadonlyArray<IEdgeOrderedCacheBehavior>;
   /** Inject the viewer's IP into this header at the edge. Caller-supplied origin policy IDs must forward it. */
   readonly viewerIpHeader?: string;
+  /**
+   * Caller logic composed with Nimbus's generated viewer-IP and private client-host handling.
+   * The code is a JavaScript function-body snippet with `event` and `request` in scope. Mutate
+   * `request` to continue, or return a CloudFront response object to short-circuit the request.
+   */
+  readonly viewerRequestFunction?: {
+    readonly code: string;
+    readonly comment?: string;
+    /** AWS physical CloudFront Function name, useful when adopting an existing function. */
+    readonly name?: string;
+  };
 }
 
 /** Configuration for the trusted-edge CloudFront distributions. */

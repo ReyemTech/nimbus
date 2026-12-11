@@ -166,6 +166,53 @@ its supported `CLIENT_IP_HEADER` setting) and keep personalized routes uncached.
 not change application versions or configuration. With a caller-owned origin request policy,
 the caller must ensure the header is forwarded.
 
+## Custom viewer-request function
+
+Set `viewerRequestFunction.code` on a distribution to run custom JavaScript at viewer-request
+time. The code is a function-body snippet with `event` and `request` in scope. Mutate `request`
+and let the snippet finish to continue to the origin, or return a CloudFront response to
+short-circuit the request. Nimbus wraps the snippet in the CloudFront `handler` and applies the
+configured viewer-IP and private client-host headers after the snippet continues. The function
+is associated with the default and every ordered behavior on that distribution. Set
+`resourceNames.viewerRequestFunction` to preserve a known Pulumi logical name during adoption,
+and `viewerRequestFunction.name` to preserve the existing AWS physical function name.
+
+For example, redirect the `www` HivePipe alias to the canonical hostname while retaining the
+path, query parameter values, and repeated values:
+
+```typescript
+viewerRequestFunction: {
+  comment: "Redirect HivePipe aliases to the canonical hostname",
+  code: `if (request.headers.host.value === "www.hivepipe.ai") {
+  var queryParts = [];
+  Object.keys(request.querystring).forEach(function (name) {
+    var query = request.querystring[name];
+    var values = query.multiValue || [query];
+    values.forEach(function (value) {
+      queryParts.push(name + "=" + value.value);
+    });
+  });
+  var location = "https://hivepipe.ai" + request.uri;
+  if (queryParts.length > 0) location += "?" + queryParts.join("&");
+  return {
+    statusCode: 301,
+    statusDescription: "Moved Permanently",
+    headers: { location: { value: location } },
+  };
+}`,
+},
+```
+
+Viewer-request redirects happen before origin selection, so the redirect does not require
+forwarding all query strings to the origin. CloudFront provides query parameters as a parsed
+object, so inter-key order may change and bare flags may serialize as `flag=`. This example
+copies names and values without decoding or re-encoding them, preserving existing percent escapes
+and repeated values. For Next.js App Router navigation, however, the
+origin request policy must preserve `_rsc` and forward the `rsc` and `next-router-prefetch`
+headers when those requests reach the origin. If caching App Router responses, include `_rsc`
+in the cache key; keep dynamic and personalized routes uncached. See the
+[Next.js CDN caching guide](https://nextjs.org/docs/app/guides/cdn-caching).
+
 ## Certificates and DNS ownership
 
 Use `certificateArn` for an existing certificate, including certificates whose validation DNS

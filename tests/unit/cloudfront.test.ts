@@ -2,6 +2,8 @@
 /* eslint-disable @typescript-eslint/no-extraneous-class -- Pulumi resource constructors are test doubles. */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Buffer } from "node:buffer";
+import { runInNewContext } from "node:vm";
 import * as aws from "@pulumi/aws";
 import type * as PulumiModule from "@pulumi/pulumi";
 
@@ -192,9 +194,10 @@ vi.mock("@pulumi/aws", () => ({
   },
   cloudfront: {
     Function: class {
-      readonly arn = "arn:aws:cloudfront::123456789012:function/prod-client-host";
+      readonly arn: string;
 
       constructor(name: string, args: Record<string, unknown>, opts?: unknown) {
+        this.arn = `arn:aws:cloudfront::123456789012:function/${String(args.name)}`;
         cloudFrontFunctions.push({ name, args, opts });
       }
     },
@@ -1370,6 +1373,275 @@ describe("createAwsCloudFront", () => {
   it("creates no viewer IP function unless configured", () => {
     createAwsCloudFront("prod", config);
     expect(cloudFrontFunctions).toHaveLength(0);
+  });
+
+  it("creates a stable custom viewer-request function for the default and ordered behaviors", () => {
+    const code = `if (request.headers.host.value === "www.hivepipe.ai") {
+  return {
+    statusCode: 301,
+    statusDescription: "Moved Permanently",
+    headers: { location: { value: "https://hivepipe.ai" + request.uri } },
+  };
+}`;
+    createAwsCloudFront("prod", {
+      ...config,
+      distributions: [
+        {
+          ...publicDistribution,
+          viewerRequestFunction: {
+            code,
+            comment: "Redirect to canonical hostname",
+            name: "existing-edge-function",
+          },
+          resourceNames: { viewerRequestFunction: "adopt-viewer-request" },
+          orderedCacheBehaviors: [{ pathPattern: "/api/*" }],
+        },
+      ],
+    });
+
+    expect(cloudFrontFunctions).toHaveLength(1);
+    expect(cloudFrontFunctions[0]?.name).toBe("adopt-viewer-request");
+    expect(cloudFrontFunctions[0]?.args).toMatchObject({
+      name: "existing-edge-function",
+      comment: "Redirect to canonical hostname",
+      runtime: "cloudfront-js-2.0",
+      publish: true,
+    });
+    const functionCode = cloudFrontFunctions[0]?.args.code as string;
+    const customLogicIndex = functionCode.indexOf(
+      'request.headers.host.value === "www.hivepipe.ai"'
+    );
+    expect(customLogicIndex).toBeGreaterThanOrEqual(0);
+    expect(customLogicIndex).toBeLessThan(
+      functionCode.indexOf("if (customResponse && customResponse.statusCode !== undefined)")
+    );
+    expect(functionCode).toContain('statusDescription: "Moved Permanently"');
+    const defaultAssociations = (
+      distributions[0]?.args.defaultCacheBehavior as { functionAssociations: unknown[] }
+    ).functionAssociations;
+    const orderedAssociations = (
+      distributions[0]?.args.orderedCacheBehaviors as Array<{ functionAssociations: unknown[] }>
+    )[0]?.functionAssociations;
+    expect(defaultAssociations).toEqual([
+      {
+        eventType: "viewer-request",
+        functionArn: "arn:aws:cloudfront::123456789012:function/existing-edge-function",
+      },
+    ]);
+    expect(orderedAssociations).toEqual(defaultAssociations);
+  });
+
+  it("preserves percent escapes and repeated values in a viewer-request redirect", () => {
+    const code = `if (request.headers.host.value === "www.hivepipe.ai") {
+  var queryParts = [];
+  Object.keys(request.querystring).forEach(function (name) {
+    var query = request.querystring[name];
+    var values = query.multiValue || [query];
+    values.forEach(function (value) {
+      queryParts.push(name + "=" + value.value);
+    });
+  });
+  var location = "https://hivepipe.ai" + request.uri;
+  if (queryParts.length > 0) location += "?" + queryParts.join("&");
+  return {
+    statusCode: 301,
+    statusDescription: "Moved Permanently",
+    headers: { location: { value: location } },
+  };
+}`;
+    createAwsCloudFront("prod", {
+      ...config,
+      distributions: [{ ...publicDistribution, viewerRequestFunction: { code } }],
+    });
+    const functionCode = cloudFrontFunctions[0]?.args.code as string;
+    const handler = runInNewContext(`${functionCode}\nhandler`) as (event: unknown) => {
+      statusCode: number;
+      headers: { location: { value: string } };
+    };
+
+    const response = handler({
+      request: {
+        headers: { host: { value: "www.hivepipe.ai" } },
+        uri: "/search",
+        querystring: {
+          q: {
+            value: "a%20b",
+            multiValue: [{ value: "a%20b" }, { value: "c%2Bd" }],
+          },
+          flag: { value: "" },
+        },
+      },
+    });
+
+    expect(response.statusCode).toBe(301);
+    expect(response.headers.location.value).toBe(
+      "https://hivepipe.ai/search?q=a%20b&q=c%2Bd&flag="
+    );
+  });
+
+  it("composes custom code with private-origin client host and viewer-IP headers", () => {
+    const code = 'var value = `first\nsecond`;\nrequest.uri = request.uri + "-rewritten";';
+    createAwsCloudFront("prod", {
+      ...config,
+      vpcOrigin: {
+        type: "alb-vpc",
+        albArn: mockAwsState.alb.arn,
+        albSecurityGroupIds: ["sg-alb-a"],
+      },
+      distributions: [
+        {
+          ...publicDistribution,
+          viewerRequestFunction: { code },
+          viewerIpHeader: "X-Reyem-Viewer-IP",
+          orderedCacheBehaviors: [{ pathPattern: "/api/*" }],
+        },
+      ],
+    });
+
+    expect(cloudFrontFunctions).toHaveLength(1);
+    const functionCode = cloudFrontFunctions[0]?.args.code as string;
+    expect(functionCode).toContain(code);
+    expect(functionCode).toContain('request.uri = request.uri + "-rewritten";');
+    expect(functionCode).toContain(
+      'request.headers["x-reyem-client-host"] = { value: request.headers.host.value };'
+    );
+    expect(functionCode).toContain(
+      'request.headers["x-reyem-viewer-ip"] = { value: event.viewer.ip };'
+    );
+    expect(functionCode.indexOf("customResponse && customResponse.statusCode")).toBeLessThan(
+      functionCode.indexOf('request.headers["x-reyem-client-host"]')
+    );
+    expect(functionCode.indexOf('request.headers["x-reyem-client-host"]')).toBeLessThan(
+      functionCode.indexOf('request.headers["x-reyem-viewer-ip"]')
+    );
+    expect(
+      (
+        distributions[0]?.args.orderedCacheBehaviors as Array<{ functionAssociations: unknown[] }>
+      )[0]?.functionAssociations
+    ).toEqual(
+      (distributions[0]?.args.defaultCacheBehavior as { functionAssociations: unknown[] })
+        .functionAssociations
+    );
+  });
+
+  it("rejects an empty custom viewer-request function body", () => {
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        distributions: [{ ...publicDistribution, viewerRequestFunction: { code: "  \n  " } }],
+      })
+    ).toThrow(/viewerRequestFunction.code must not be empty/);
+  });
+
+  it("rejects duplicate explicit CloudFront Function physical names before creating resources", () => {
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        distributions: [
+          {
+            ...publicDistribution,
+            viewerRequestFunction: { code: "return;", name: "shared-edge-name" },
+          },
+          {
+            ...publicDistribution,
+            hostname: "api.reyem.tech",
+            viewerRequestFunction: { code: "return;", name: "shared-edge-name" },
+          },
+        ],
+      })
+    ).toThrow(
+      /physical name "shared-edge-name" is shared by .*distribution "www\.reyem\.tech".*distribution "api\.reyem\.tech"/
+    );
+    expect(cloudFrontFunctions).toHaveLength(0);
+    expect(distributions).toHaveLength(0);
+  });
+
+  it("rejects a custom physical name colliding with another distribution's generated function", () => {
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        distributions: [
+          { ...publicDistribution, viewerIpHeader: "X-Reyem-Viewer-IP" },
+          {
+            ...publicDistribution,
+            hostname: "api.reyem.tech",
+            viewerRequestFunction: {
+              code: "return;",
+              name: "prod-www-reyem-tech-viewer-ip",
+            },
+          },
+        ],
+      })
+    ).toThrow(
+      /physical name "prod-www-reyem-tech-viewer-ip" is shared by .*distribution "www\.reyem\.tech".*distribution "api\.reyem\.tech"/
+    );
+    expect(cloudFrontFunctions).toHaveLength(0);
+  });
+
+  it("rejects a custom physical name colliding with the shared private client-host function", () => {
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        vpcOrigin: {
+          type: "alb-vpc",
+          albArn: mockAwsState.alb.arn,
+          albSecurityGroupIds: ["sg-alb-a"],
+        },
+        distributions: [
+          publicDistribution,
+          {
+            ...publicDistribution,
+            hostname: "api.reyem.tech",
+            viewerRequestFunction: { code: "return;", name: "prod-client-host" },
+          },
+        ],
+      })
+    ).toThrow(
+      /physical name "prod-client-host" is shared by the shared private client-host function and the viewer-request function for distribution "api\.reyem\.tech"/
+    );
+    expect(cloudFrontFunctions).toHaveLength(0);
+    expect(vpcOrigins).toHaveLength(0);
+  });
+
+  it("accepts composed viewer-request code exactly at CloudFront's 10 KB limit", () => {
+    const baseCode = "return;";
+    createAwsCloudFront("prod", {
+      ...config,
+      distributions: [{ ...publicDistribution, viewerRequestFunction: { code: baseCode } }],
+    });
+    const baseComposedCode = cloudFrontFunctions[0]?.args.code as string;
+    const wrapperBytes =
+      Buffer.byteLength(baseComposedCode, "utf8") - Buffer.byteLength(baseCode, "utf8");
+    const exactSizeBody = `/*${"x".repeat(10 * 1024 - wrapperBytes - 4)}*/`;
+
+    createAwsCloudFront("prod", {
+      ...config,
+      distributions: [{ ...publicDistribution, viewerRequestFunction: { code: exactSizeBody } }],
+    });
+
+    expect(Buffer.byteLength(cloudFrontFunctions[1]?.args.code as string, "utf8")).toBe(10 * 1024);
+  });
+
+  it("rejects composed viewer-request code over 10 KB including generated headers", () => {
+    expect(() =>
+      createAwsCloudFront("prod", {
+        ...config,
+        vpcOrigin: {
+          type: "alb-vpc",
+          albArn: mockAwsState.alb.arn,
+          albSecurityGroupIds: ["sg-alb-a"],
+        },
+        distributions: [
+          {
+            ...publicDistribution,
+            viewerIpHeader: "X-Reyem-Viewer-IP",
+            viewerRequestFunction: { code: "x".repeat(10 * 1024 - 100) },
+          },
+        ],
+      })
+    ).toThrow(
+      /composed viewer-request function is .* bytes; CloudFront allows at most 10240 bytes/
+    );
   });
 
   it("injects viewer IP from CloudFront and forwards it without changing X-Forwarded-For", () => {

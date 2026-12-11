@@ -6,6 +6,7 @@
 
 import * as aws from "@pulumi/aws";
 import * as pulumi from "@pulumi/pulumi";
+import { Buffer } from "node:buffer";
 import {
   DescribeListenersCommand,
   ElasticLoadBalancingV2Client,
@@ -28,6 +29,7 @@ const MANAGED_CACHING_DISABLED_POLICY_ID = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad
 const DEFAULT_ALLOWED_METHODS = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"];
 const DEFAULT_CACHED_METHODS = ["GET", "HEAD"];
 const ORIGIN_REQUEST_POLICY_MAX_HEADERS = 10;
+const CLOUDFRONT_FUNCTION_MAX_CODE_BYTES = 10 * 1024;
 const VIEWER_REQUEST_DISALLOWED_HEADERS = new Set([
   "connection",
   "expect",
@@ -171,7 +173,7 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
   const target = resolveCloudTarget(cloud);
   const clientHostHeader = config.clientHostHeader ?? DEFAULT_CLIENT_HOST_HEADER;
 
-  validateConfig(config, clientHostHeader);
+  validateConfig(name, config, clientHostHeader);
   const originAuthHeader = resolveOriginAuthHeader(config, clientHostHeader);
   const distributionPlans = config.distributions.map((distribution) => {
     const hostnames = [distribution.hostname, ...(distribution.aliases ?? [])];
@@ -197,7 +199,10 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
   const cloudFrontOptions = cloudFrontProvider ? { provider: cloudFrontProvider } : undefined;
   const vpcOrigin = config.vpcOrigin ? createVpcOrigin(name, config.vpcOrigin, config) : undefined;
   const privateClientHostFunction =
-    vpcOrigin && config.distributions.some(({ viewerIpHeader }) => !viewerIpHeader)
+    vpcOrigin &&
+    config.distributions.some(
+      ({ viewerIpHeader, viewerRequestFunction }) => !viewerIpHeader && !viewerRequestFunction
+    )
       ? new aws.cloudfront.Function(
           config.resourceNames?.clientHostFunction ?? `${name}-client-host`,
           {
@@ -261,19 +266,37 @@ export function createAwsCloudFront(name: string, config: ICdnConfig): ICdn {
     const defaultAllowedMethods = distribution.allowedMethods ?? DEFAULT_ALLOWED_METHODS;
     const defaultCachedMethods = distribution.cachedMethods ?? DEFAULT_CACHED_METHODS;
     const defaultViewerProtocolPolicy = distribution.viewerProtocolPolicy ?? "redirect-to-https";
-    const distributionViewerFunction = distribution.viewerIpHeader
-      ? new aws.cloudfront.Function(
-          distribution.resourceNames?.clientIpFunction ?? `${resourceName}-viewer-ip`,
-          {
-            name: toCloudFrontFunctionName(`${resourceName}-viewer-ip`),
-            runtime: "cloudfront-js-2.0",
-            publish: true,
-            comment: "Set the configured viewer IP request header",
-            code: `function handler(event) {\n  var request = event.request;\n${vpcOrigin ? `  request.headers[${JSON.stringify(clientHostHeader.toLowerCase())}] = { value: request.headers.host.value };\n` : ""}  request.headers[${JSON.stringify(distribution.viewerIpHeader.toLowerCase())}] = { value: event.viewer.ip };\n  return request;\n}`,
-          },
-          cloudFrontOptions
-        )
-      : undefined;
+    const customViewerRequestFunction = distribution.viewerRequestFunction;
+    const distributionViewerFunction =
+      distribution.viewerIpHeader || customViewerRequestFunction
+        ? new aws.cloudfront.Function(
+            customViewerRequestFunction
+              ? (distribution.resourceNames?.viewerRequestFunction ??
+                  (distribution.viewerIpHeader
+                    ? (distribution.resourceNames?.clientIpFunction ?? `${resourceName}-viewer-ip`)
+                    : `${resourceName}-viewer-request`))
+              : (distribution.resourceNames?.clientIpFunction ?? `${resourceName}-viewer-ip`),
+            {
+              name: getViewerRequestFunctionPhysicalName(name, distribution),
+              runtime: "cloudfront-js-2.0",
+              publish: true,
+              comment:
+                customViewerRequestFunction?.comment ??
+                (customViewerRequestFunction
+                  ? "Run custom viewer-request logic"
+                  : "Set the configured viewer IP request header"),
+              code: customViewerRequestFunction
+                ? composeViewerRequestFunctionCode(
+                    customViewerRequestFunction.code,
+                    vpcOrigin !== undefined,
+                    clientHostHeader,
+                    distribution.viewerIpHeader
+                  )
+                : `function handler(event) {\n  var request = event.request;\n${vpcOrigin ? `  request.headers[${JSON.stringify(clientHostHeader.toLowerCase())}] = { value: request.headers.host.value };\n` : ""}  request.headers[${JSON.stringify(distribution.viewerIpHeader?.toLowerCase())}] = { value: event.viewer.ip };\n  return request;\n}`,
+            },
+            cloudFrontOptions
+          )
+        : undefined;
     const requestFunctionAssociations = distributionViewerFunction
       ? [{ eventType: "viewer-request", functionArn: distributionViewerFunction.arn }]
       : privateClientHostFunctionAssociations;
@@ -1255,7 +1278,7 @@ function resolveOriginAuthHeader(
   return undefined;
 }
 
-function validateConfig(config: ICdnConfig, clientHostHeader: string): void {
+function validateConfig(name: string, config: ICdnConfig, clientHostHeader: string): void {
   if (config.distributions.length === 0) {
     throw new ConfigError("At least one CloudFront distribution is required", "CONFIG_MISSING");
   }
@@ -1329,6 +1352,39 @@ function validateConfig(config: ICdnConfig, clientHostHeader: string): void {
   const hostnames = new Set<string>();
   const hostnameResourceSlugs = new Map<string, string>();
   for (const distribution of config.distributions) {
+    if (distribution.viewerRequestFunction && !distribution.viewerRequestFunction.code.trim()) {
+      throw new ConfigError(
+        `Distribution "${distribution.hostname}" viewerRequestFunction.code must not be empty`,
+        "CONFIG_INVALID",
+        `distributions.${distribution.hostname}.viewerRequestFunction.code`
+      );
+    }
+    if (distribution.viewerRequestFunction?.name !== undefined) {
+      const physicalName = distribution.viewerRequestFunction.name;
+      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(physicalName)) {
+        throw new ConfigError(
+          `Distribution "${distribution.hostname}" viewerRequestFunction.name must contain 1-64 letters, numbers, underscores, or hyphens`,
+          "CONFIG_INVALID",
+          `distributions.${distribution.hostname}.viewerRequestFunction.name`
+        );
+      }
+    }
+    if (distribution.viewerRequestFunction) {
+      const composedCode = composeViewerRequestFunctionCode(
+        distribution.viewerRequestFunction.code,
+        config.vpcOrigin !== undefined,
+        clientHostHeader,
+        distribution.viewerIpHeader
+      );
+      const composedCodeBytes = Buffer.byteLength(composedCode, "utf8");
+      if (composedCodeBytes > CLOUDFRONT_FUNCTION_MAX_CODE_BYTES) {
+        throw new ConfigError(
+          `Distribution "${distribution.hostname}" composed viewer-request function is ${composedCodeBytes} bytes; CloudFront allows at most ${CLOUDFRONT_FUNCTION_MAX_CODE_BYTES} bytes`,
+          "CONFIG_INVALID",
+          `distributions.${distribution.hostname}.viewerRequestFunction.code`
+        );
+      }
+    }
     if (distribution.viewerIpHeader !== undefined) {
       validateViewerIpHeader(distribution.viewerIpHeader, clientHostHeader, config);
     }
@@ -1386,6 +1442,58 @@ function validateConfig(config: ICdnConfig, clientHostHeader: string): void {
       );
     }
   }
+
+  validateCloudFrontFunctionNameOwnership(name, config);
+}
+
+function validateCloudFrontFunctionNameOwnership(name: string, config: ICdnConfig): void {
+  const ownersByPhysicalName = new Map<string, string>();
+  const register = (physicalName: string, owner: string, configKey: string): void => {
+    const existingOwner = ownersByPhysicalName.get(physicalName);
+    if (existingOwner !== undefined) {
+      throw new ConfigError(
+        `CloudFront Function physical name "${physicalName}" is shared by ${existingOwner} and ${owner}`,
+        "CONFIG_INVALID",
+        configKey
+      );
+    }
+    ownersByPhysicalName.set(physicalName, owner);
+  };
+
+  if (
+    config.vpcOrigin &&
+    config.distributions.some(
+      ({ viewerIpHeader, viewerRequestFunction }) => !viewerIpHeader && !viewerRequestFunction
+    )
+  ) {
+    register(
+      toCloudFrontFunctionName(`${name}-client-host`),
+      "the shared private client-host function",
+      "vpcOrigin"
+    );
+  }
+
+  for (const distribution of config.distributions) {
+    if (!distribution.viewerIpHeader && !distribution.viewerRequestFunction) continue;
+    register(
+      getViewerRequestFunctionPhysicalName(name, distribution),
+      `the viewer-request function for distribution "${distribution.hostname}"`,
+      `distributions.${distribution.hostname}.viewerRequestFunction.name`
+    );
+  }
+}
+
+function getViewerRequestFunctionPhysicalName(
+  name: string,
+  distribution: IEdgeDistributionConfig
+): string {
+  if (distribution.viewerRequestFunction?.name !== undefined) {
+    return distribution.viewerRequestFunction.name;
+  }
+  const resourceName = `${name}-${toResourceName(distribution.hostname)}`;
+  return toCloudFrontFunctionName(
+    `${resourceName}-${distribution.viewerIpHeader ? "viewer-ip" : "viewer-request"}`
+  );
 }
 
 function validateCachedMethods(
@@ -1455,6 +1563,22 @@ function validateViewerIpHeader(
       "viewerIpHeader"
     );
   }
+}
+
+function composeViewerRequestFunctionCode(
+  customCode: string,
+  privateOrigin: boolean,
+  clientHostHeader: string,
+  viewerIpHeader?: string
+): string {
+  const clientHostAssignment = privateOrigin
+    ? `  request.headers[${JSON.stringify(clientHostHeader.toLowerCase())}] = { value: request.headers.host.value };\n`
+    : "";
+  const viewerIpAssignment = viewerIpHeader
+    ? `  request.headers[${JSON.stringify(viewerIpHeader.toLowerCase())}] = { value: event.viewer.ip };\n`
+    : "";
+
+  return `function handler(event) {\n  var request = event.request;\n  var customResponse = (function(event, request) {\n${customCode}\n  })(event, request);\n  if (customResponse && customResponse.statusCode !== undefined) return customResponse;\n${clientHostAssignment}${viewerIpAssignment}  return request;\n}`;
 }
 
 function toCloudFrontFunctionName(candidate: string): string {

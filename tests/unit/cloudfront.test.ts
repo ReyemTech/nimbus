@@ -3,6 +3,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Buffer } from "node:buffer";
+import { runInNewContext } from "node:vm";
 import * as aws from "@pulumi/aws";
 import type * as PulumiModule from "@pulumi/pulumi";
 
@@ -1428,6 +1429,54 @@ describe("createAwsCloudFront", () => {
       },
     ]);
     expect(orderedAssociations).toEqual(defaultAssociations);
+  });
+
+  it("preserves percent escapes and repeated values in a viewer-request redirect", () => {
+    const code = `if (request.headers.host.value === "www.hivepipe.ai") {
+  var queryParts = [];
+  Object.keys(request.querystring).forEach(function (name) {
+    var query = request.querystring[name];
+    var values = query.multiValue || [query];
+    values.forEach(function (value) {
+      queryParts.push(name + "=" + value.value);
+    });
+  });
+  var location = "https://hivepipe.ai" + request.uri;
+  if (queryParts.length > 0) location += "?" + queryParts.join("&");
+  return {
+    statusCode: 301,
+    statusDescription: "Moved Permanently",
+    headers: { location: { value: location } },
+  };
+}`;
+    createAwsCloudFront("prod", {
+      ...config,
+      distributions: [{ ...publicDistribution, viewerRequestFunction: { code } }],
+    });
+    const functionCode = cloudFrontFunctions[0]?.args.code as string;
+    const handler = runInNewContext(`${functionCode}\nhandler`) as (event: unknown) => {
+      statusCode: number;
+      headers: { location: { value: string } };
+    };
+
+    const response = handler({
+      request: {
+        headers: { host: { value: "www.hivepipe.ai" } },
+        uri: "/search",
+        querystring: {
+          q: {
+            value: "a%20b",
+            multiValue: [{ value: "a%20b" }, { value: "c%2Bd" }],
+          },
+          flag: { value: "" },
+        },
+      },
+    });
+
+    expect(response.statusCode).toBe(301);
+    expect(response.headers.location.value).toBe(
+      "https://hivepipe.ai/search?q=a%20b&q=c%2Bd&flag="
+    );
   });
 
   it("composes custom code with private-origin client host and viewer-IP headers", () => {

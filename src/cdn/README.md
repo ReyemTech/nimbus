@@ -89,6 +89,40 @@ viewer protocol are retained when omitted. A caller-supplied policy ID is opaque
 private origin it must preserve viewer Host and `clientHostHeader`, and when viewer IP is enabled
 it must forward that configured header.
 
+## Preserving settings when adopting a distribution
+
+Set `comment`, `compress`, and `tags` on each distribution to retain existing CloudFront values
+when bringing a distribution under `createCdn`. Set `compress` separately on ordered behaviors
+when their compression differs from the default behavior. These options are omitted from Pulumi
+resource inputs when unset, so existing configurations keep their current behavior. Tags merge in
+this order: generated `Name`, global `config.tags`, then per-distribution `tags`; the last value
+wins for duplicate keys.
+
+```typescript
+const prefix = "reyemtech";
+
+createCdn("apps", {
+  // ...shared CDN configuration
+  tags: { Environment: "production" },
+  distributions: [
+    {
+      hostname: "app.example.com",
+      certificateArn: config.require("certificateArn"),
+      comment: `${prefix} production edge for app.example.com`,
+      compress: true,
+      tags: { Name: `${prefix}-cloudfront-distribution` },
+      orderedCacheBehaviors: [
+        { pathPattern: "/api/*", compress: false },
+        { pathPattern: "/assets/*", compress: true },
+      ],
+    },
+  ],
+});
+```
+
+Before applying an adoption, compare the preview with the live distribution. Pass the existing
+comment, compression settings, and `Name` tag explicitly when they must remain unchanged.
+
 ### Public custom origin
 
 For a public custom origin, set `originDomainName` and use a disabled cache policy for dynamic

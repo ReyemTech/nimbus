@@ -89,6 +89,40 @@ viewer protocol are retained when omitted. A caller-supplied policy ID is opaque
 private origin it must preserve viewer Host and `clientHostHeader`, and when viewer IP is enabled
 it must forward that configured header.
 
+## Preserving settings when adopting a distribution
+
+Set `comment`, `compress`, and `tags` on each distribution to retain existing CloudFront values
+when bringing a distribution under `createCdn`. Set `compress` separately on ordered behaviors
+when their compression differs from the default behavior. These options are omitted from Pulumi
+resource inputs when unset, so existing configurations keep their current behavior. Tags merge in
+this order: generated `Name`, global `config.tags`, then per-distribution `tags`; the last value
+wins for duplicate keys.
+
+```typescript
+const prefix = "reyemtech";
+
+createCdn("apps", {
+  // ...shared CDN configuration
+  tags: { Environment: "production" },
+  distributions: [
+    {
+      hostname: "app.example.com",
+      certificateArn: config.require("certificateArn"),
+      comment: `${prefix} production edge for app.example.com`,
+      compress: true,
+      tags: { Name: `${prefix}-cloudfront-distribution` },
+      orderedCacheBehaviors: [
+        { pathPattern: "/api/*", compress: false },
+        { pathPattern: "/assets/*", compress: true },
+      ],
+    },
+  ],
+});
+```
+
+Before applying an adoption, compare the preview with the live distribution. Pass the existing
+comment, compression settings, and `Name` tag explicitly when they must remain unchanged.
+
 ### Public custom origin
 
 For a public custom origin, set `originDomainName` and use a disabled cache policy for dynamic
@@ -195,6 +229,15 @@ the AWS-managed CloudFront VPC Origin security group (`CloudFront-VPCOrigins-Ser
 on each selected load-balancer security group and the effective origin port or ports.
 Use `httpPort` for an NLB. For an ALB, allow the ports configured for the chosen
 `originProtocolPolicy`.
+
+When switching an existing origin from Nimbus-managed ingress to external ingress, Nimbus
+stops declaring its existing `aws.ec2.SecurityGroupRule` resources. Pulumi may therefore plan
+to delete those rules, which can interrupt origin traffic. Before applying the transition,
+preserve or adopt each existing rule under caller ownership while retaining its Pulumi URN
+in the same stack, or otherwise keep the existing AWS rule in place while caller-owned rule
+resources are established. The external-ingress option does not transfer the rule's Pulumi
+state. Inspect the preview and do not apply while it shows an existing ingress rule planned
+for deletion; first arrange for that rule to remain managed or otherwise retained.
 
 Pass existing same-stack Pulumi rule resources as `dependencies` so each CloudFront
 distribution waits for those rules and the VPC Origin. For example, use the caller's existing

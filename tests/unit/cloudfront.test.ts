@@ -1269,6 +1269,45 @@ describe("createAwsCloudFront", () => {
     ]);
   });
 
+  it("preserves explicit distribution settings and ordered behavior compression", () => {
+    createAwsCloudFront("prod", {
+      ...config,
+      tags: { Name: "global-edge", Environment: "production" },
+      distributions: [
+        {
+          ...publicDistribution,
+          comment: "reyemtech production edge for www.reyem.tech",
+          compress: true,
+          tags: { Name: "reyemtech-cloudfront-distribution", Owner: "platform" },
+          orderedCacheBehaviors: [
+            { pathPattern: "/api/*", compress: false },
+            { pathPattern: "/static/*", compress: true },
+          ],
+        },
+      ],
+    });
+
+    expect(distributions[0]?.args).toMatchObject({
+      comment: "reyemtech production edge for www.reyem.tech",
+      tags: {
+        Name: "reyemtech-cloudfront-distribution",
+        Environment: "production",
+        Owner: "platform",
+      },
+      defaultCacheBehavior: { compress: true },
+      orderedCacheBehaviors: [{ compress: false }, { compress: true }],
+    });
+  });
+
+  it("omits unset adoption settings and keeps the generated distribution Name tag", () => {
+    createAwsCloudFront("prod", config);
+
+    expect(distributions[0]?.args).not.toHaveProperty("comment");
+    expect(distributions[0]?.args.defaultCacheBehavior).not.toHaveProperty("compress");
+    expect(distributions[0]?.args).not.toHaveProperty("orderedCacheBehaviors.0.compress");
+    expect(distributions[0]?.args.tags).toEqual({ Name: "prod-www-reyem-tech" });
+  });
+
   it("inherits distribution policies and creates behavior-specific response policies", () => {
     const responsePolicy = {
       corsConfig: { accessControlAllowCredentials: false, accessControlMaxAgeSec: 0 },

@@ -776,9 +776,8 @@ function deployKubePrometheusStack(
     // Preserve custom storage details while filling missing generated defaults.
     const generatedStorage = asRecord(generatedSpec.storageSpec);
     const customStorage = asRecord(customSpec.storageSpec);
-    const customUsesAlternativeStorage = Object.keys(customStorage).some(
-      (key) => key !== "volumeClaimTemplate"
-    );
+    const customUsesAlternativeStorage =
+      customStorage.emptyDir !== undefined || customStorage.ephemeral !== undefined;
     const generatedClaimTemplate = asRecord(generatedStorage.volumeClaimTemplate);
     const customClaimTemplate = asRecord(customStorage.volumeClaimTemplate);
     const generatedClaimSpec = asRecord(generatedClaimTemplate.spec);

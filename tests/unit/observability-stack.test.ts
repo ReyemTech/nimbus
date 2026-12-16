@@ -306,6 +306,38 @@ describe("observability stack — kube-prometheus-stack", () => {
     expect(claimSpec.accessModes).toEqual(["ReadWriteOnce"]);
   });
 
+  it("keeps PVC mount settings while applying storage resize", () => {
+    createObservabilityStack("test", {
+      cluster: makeCluster("test"),
+      domain: "example.com",
+      prometheus: {
+        enabled: true,
+        storageGb: 10,
+        storageResize: { phase: "prepare" },
+        values: {
+          prometheus: {
+            prometheusSpec: {
+              storageSpec: {
+                disableMountSubPath: true,
+                volumeClaimTemplate: {
+                  spec: {
+                    storageClassName: "gp3",
+                    resources: { requests: { storage: "5Gi" } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const storageSpec = findPrometheusRelease().args.values.prometheus.prometheusSpec.storageSpec;
+    expect(storageSpec.disableMountSubPath).toBe(true);
+    expect(storageSpec.volumeClaimTemplate.spec.storageClassName).toBe("gp3");
+    expect(storageSpec.volumeClaimTemplate.spec.resources.requests.storage).toBe("10Gi");
+  });
+
   it("rejects PVC resizing with custom non-PVC storage", () => {
     expect(() =>
       createObservabilityStack("test", {

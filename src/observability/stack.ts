@@ -545,6 +545,15 @@ function deployKubePrometheusStack(
   managedEksAddons?: ReadonlyArray<string>,
   kubeStateMetrics?: IObservabilityStackConfig["kubeStateMetrics"]
 ): k8s.helm.v3.Release {
+  if (prometheus?.storageResize) validatePrometheusStorageResize(prometheus);
+  if (
+    prometheus?.storageGb !== undefined &&
+    (!Number.isFinite(prometheus.storageGb) || prometheus.storageGb <= 0)
+  )
+    throw new Error("Prometheus storageGb must be a positive number");
+  if (prometheus?.retentionSize !== undefined && !prometheus.retentionSize.trim())
+    throw new Error("Prometheus retentionSize must not be empty");
+
   const certName = domain.replace(/\./g, "-");
   const tlsSecretName = `${certName}-wildcard-tls`;
 
@@ -560,6 +569,7 @@ function deployKubePrometheusStack(
       podMonitorSelectorNilUsesHelmValues: false,
       ruleSelectorNilUsesHelmValues: false,
       retention: prometheus.retention ?? "15d",
+      ...(prometheus.retentionSize ? { retentionSize: prometheus.retentionSize } : {}),
       storageSpec: {
         volumeClaimTemplate: {
           spec: {
@@ -731,6 +741,155 @@ function deployKubePrometheusStack(
       ? { alertmanager: { ...alertmanagerValues, ...buildAlertmanagerConfig(alertConfig) } }
       : {}),
   };
+
+  if (prometheus?.enabled) {
+    const customPrometheus = asRecord(stackValues.prometheus);
+    const customSpec = asRecord(customPrometheus.prometheusSpec);
+    const generatedSpec = asRecord(prometheusValues.prometheusSpec);
+    const spec = { ...generatedSpec, ...customSpec };
+
+    const rawPrometheusOverride =
+      alertmanager?.values?.prometheus ??
+      grafana?.values?.prometheus ??
+      prometheus.values?.prometheus;
+    const rawPrometheusSpec = asRecord(asRecord(rawPrometheusOverride).prometheusSpec);
+    const hasCustomStorageSpec = rawPrometheusSpec.storageSpec !== undefined;
+    const hasCustomPrometheusOverride = rawPrometheusOverride !== undefined;
+    const rawCustomStorage = asRecord(rawPrometheusSpec.storageSpec);
+    const hasExplicitEmptyStorageSpec =
+      hasCustomStorageSpec && Object.keys(rawCustomStorage).length === 0;
+    const hasCustomClaimTemplate = Object.prototype.hasOwnProperty.call(
+      rawCustomStorage,
+      "volumeClaimTemplate"
+    );
+    const useGeneratedStorage =
+      !hasCustomPrometheusOverride ||
+      hasCustomStorageSpec ||
+      prometheus.storageGb !== undefined ||
+      prometheus.storageResize !== undefined;
+
+    if (prometheus.storageResize && customPrometheus.enabled === false)
+      throw new Error(
+        "Prometheus storageResize cannot be used when values.prometheus.enabled is false"
+      );
+
+    // Preserve custom storage details while filling missing generated defaults.
+    const generatedStorage = asRecord(generatedSpec.storageSpec);
+    const customStorage = asRecord(customSpec.storageSpec);
+    const customUsesAlternativeStorage = Object.keys(customStorage).some(
+      (key) => key !== "volumeClaimTemplate"
+    );
+    const generatedClaimTemplate = asRecord(generatedStorage.volumeClaimTemplate);
+    const customClaimTemplate = asRecord(customStorage.volumeClaimTemplate);
+    const generatedClaimSpec = asRecord(generatedClaimTemplate.spec);
+    const customClaimSpec = asRecord(customClaimTemplate.spec);
+    const generatedResources = asRecord(generatedClaimSpec.resources);
+    const customResources = asRecord(customClaimSpec.resources);
+    const generatedRequests = asRecord(generatedResources.requests);
+    const customRequests = asRecord(customResources.requests);
+    const requests = { ...generatedRequests, ...customRequests };
+
+    if (hasCustomPrometheusOverride) {
+      if (
+        prometheus.retention === undefined &&
+        !Object.prototype.hasOwnProperty.call(rawPrometheusSpec, "retention")
+      ) {
+        delete spec.retention;
+      }
+      if (
+        !Object.prototype.hasOwnProperty.call(
+          rawPrometheusSpec,
+          "serviceMonitorSelectorNilUsesHelmValues"
+        )
+      )
+        delete spec.serviceMonitorSelectorNilUsesHelmValues;
+      if (
+        !Object.prototype.hasOwnProperty.call(
+          rawPrometheusSpec,
+          "podMonitorSelectorNilUsesHelmValues"
+        )
+      )
+        delete spec.podMonitorSelectorNilUsesHelmValues;
+      if (!Object.prototype.hasOwnProperty.call(rawPrometheusSpec, "ruleSelectorNilUsesHelmValues"))
+        delete spec.ruleSelectorNilUsesHelmValues;
+    }
+
+    if (
+      hasCustomClaimTemplate &&
+      prometheus.storageGb === undefined &&
+      prometheus.storageResize === undefined &&
+      !Object.prototype.hasOwnProperty.call(customRequests, "storage")
+    ) {
+      delete requests.storage;
+    }
+
+    if (prometheus.storageResize) {
+      if (customUsesAlternativeStorage)
+        throw new Error(
+          "Prometheus storageResize requires prometheusSpec.storageSpec.volumeClaimTemplate"
+        );
+      const { phase } = prometheus.storageResize;
+      spec.paused = phase !== "resume";
+      requests.storage = `${prometheus.storageGb}Gi`;
+    }
+
+    if (prometheus.retention !== undefined) spec.retention = prometheus.retention;
+    if (prometheus.retentionSize !== undefined) spec.retentionSize = prometheus.retentionSize;
+    if (prometheus.storageGb !== undefined && !prometheus.storageResize)
+      requests.storage = `${prometheus.storageGb}Gi`;
+
+    if (
+      hasExplicitEmptyStorageSpec &&
+      prometheus.storageGb === undefined &&
+      prometheus.storageTier === undefined &&
+      prometheus.storageResize === undefined
+    ) {
+      spec.storageSpec = customStorage;
+    } else if (customUsesAlternativeStorage) {
+      spec.storageSpec = customStorage;
+    } else if (useGeneratedStorage && Object.keys(generatedStorage).length > 0) {
+      const claimSpec: Record<string, unknown> = {
+        ...generatedClaimSpec,
+        ...customClaimSpec,
+        resources: {
+          ...generatedResources,
+          ...customResources,
+          requests,
+        },
+      };
+      if (
+        hasCustomClaimTemplate &&
+        prometheus.storageTier === undefined &&
+        !Object.prototype.hasOwnProperty.call(customClaimSpec, "storageClassName")
+      ) {
+        delete claimSpec.storageClassName;
+      }
+      spec.storageSpec = {
+        ...generatedStorage,
+        ...customStorage,
+        volumeClaimTemplate: {
+          ...generatedClaimTemplate,
+          ...customClaimTemplate,
+          spec: claimSpec,
+        },
+      };
+    } else {
+      delete spec.storageSpec;
+    }
+
+    stackValues.prometheus = {
+      ...prometheusValues,
+      ...customPrometheus,
+      enabled: customPrometheus.enabled ?? true,
+      prometheusSpec: spec,
+    };
+    if (
+      hasCustomPrometheusOverride &&
+      !Object.prototype.hasOwnProperty.call(asRecord(rawPrometheusOverride), "ingress")
+    ) {
+      delete (stackValues.prometheus as Record<string, unknown>).ingress;
+    }
+  }
   if (prometheus?.enabled) {
     const values = (stackValues.prometheus as Record<string, unknown>) ?? {};
     const spec = (values.prometheusSpec as Record<string, unknown> | undefined) ?? {};
@@ -822,7 +981,7 @@ function deployKubePrometheusStack(
   if (managedEksAddons?.includes("kube-state-metrics")) {
     disableHelmSubchart(stackValues, "kubeStateMetrics");
   }
-  return new k8s.helm.v3.Release(
+  const release = new k8s.helm.v3.Release(
     `${name}-kube-prometheus-stack`,
     {
       chart: "kube-prometheus-stack",
@@ -835,6 +994,85 @@ function deployKubePrometheusStack(
     },
     { provider, dependsOn: namespaceResource ? [namespaceResource] : undefined }
   );
+  if (
+    prometheus?.enabled &&
+    prometheus.storageResize &&
+    (prometheus.storageResize.phase !== "prepare" ||
+      (prometheus.storageResize.pvcNames?.length ?? 0) > 0)
+  ) {
+    for (const pvcName of prometheus.storageResize?.pvcNames ?? []) {
+      const pvcStorageGb =
+        prometheus.storageResize.phase === "prepare"
+          ? prometheus.storageResize.pvcStorageGb
+          : prometheus.storageGb;
+      new k8s.core.v1.PersistentVolumeClaimPatch(
+        `${name}-prometheus-pvc-${pvcName}`,
+        {
+          metadata: {
+            name: pvcName,
+            namespace,
+            annotations: { "pulumi.com/patchForce": "true" },
+          },
+          spec: { resources: { requests: { storage: `${pvcStorageGb}Gi` } } },
+        },
+        { provider, dependsOn: [release] }
+      );
+    }
+  }
+  return release;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function validatePrometheusStorageResize(prometheus: IPrometheusConfig): void {
+  const resize = prometheus.storageResize;
+  if (!resize) return;
+  if (!prometheus.enabled)
+    throw new Error("Prometheus storageResize requires prometheus.enabled to be true");
+  if (!Number.isFinite(prometheus.storageGb) || (prometheus.storageGb ?? 0) <= 0)
+    throw new Error("Prometheus storageResize requires a positive storageGb target");
+  if (resize.phase === "prepare" && resize.pvcNames === undefined) {
+    if (
+      resize.allowVolumeExpansion !== undefined ||
+      resize.pvcStorageGb !== undefined ||
+      resize.statefulSetOrphanDeleted !== undefined
+    )
+      throw new Error("Prometheus storageResize prepare accepts no resize confirmations");
+    return;
+  }
+  if (
+    !resize.pvcNames?.length ||
+    resize.pvcNames.some((name) => !/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(name))
+  )
+    throw new Error(`Prometheus storageResize ${resize.phase} requires valid explicit pvcNames`);
+  if (new Set(resize.pvcNames).size !== resize.pvcNames.length)
+    throw new Error("Prometheus storageResize pvcNames must be unique");
+  if (resize.allowVolumeExpansion !== true)
+    throw new Error(
+      `Prometheus storageResize ${resize.phase} requires allowVolumeExpansion: true after verifying the bound StorageClass`
+    );
+  if (resize.phase === "prepare") {
+    if (!Number.isFinite(resize.pvcStorageGb) || (resize.pvcStorageGb ?? 0) <= 0)
+      throw new Error(
+        "Prometheus storageResize prepare with pvcNames requires a positive pvcStorageGb from the previous size"
+      );
+    if ((resize.pvcStorageGb ?? 0) >= (prometheus.storageGb ?? 0))
+      throw new Error(
+        "Prometheus storageResize pvcStorageGb must be smaller than the new storageGb target"
+      );
+  } else if (resize.pvcStorageGb !== undefined) {
+    throw new Error("pvcStorageGb is only valid during prepare");
+  }
+  if (resize.phase === "resume" && resize.statefulSetOrphanDeleted !== true)
+    throw new Error(
+      "Prometheus storageResize resume requires statefulSetOrphanDeleted: true after the StatefulSet is orphan-deleted"
+    );
+  if (resize.phase !== "resume" && resize.statefulSetOrphanDeleted !== undefined)
+    throw new Error("statefulSetOrphanDeleted is only valid during the resume phase");
 }
 
 function applyObservedScheduling(

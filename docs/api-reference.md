@@ -45,6 +45,10 @@ For AWS EKS Route 53 split DNS, `externalDns.route53.privateHostedZones` opts in
 
 In split-zone mode, Helm-managed cert-manager uses public recursive DNS resolvers for DNS-01 self-checks. Configure `externalDns.route53.dns01RecursiveNameservers` to use resolvers reachable from your cluster. The EKS community cert-manager add-on is not supported with split DNS because Nimbus cannot configure its controller arguments through the add-on lifecycle.
 
+### Prometheus retention and storage
+
+`createObservabilityStack` accepts `prometheus.retentionSize` for the Prometheus TSDB cap. Expanding existing Prometheus PVCs uses `prometheus.storageResize` stages and explicit PVC names; changing `storageGb` alone does not resize existing claims. See the [Prometheus retention and PVC expansion guide](guides/prometheus-storage.md) for preflight checks, Pulumi stages, the safe StatefulSet orphan-delete, and recovery steps.
+
 ### CloudFront forwarded headers in Traefik
 
 `ITraefikConfig.cloudFront` accepts an `ICloudFrontTraefikConfig`. Set `enabled: true` to add a

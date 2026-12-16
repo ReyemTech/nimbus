@@ -19,6 +19,8 @@ const mockProvider = (): any => ({});
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let createdReleases: Array<{ name: string; args: any; opts: any; resource: any }>;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+let createdPvcPatches: Array<{ name: string; args: any; opts: any }>;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 let createdNamespaces: Array<{ name: string; args: any; resource: any }>;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let createdCustomResources: Array<{ name: string; args: any; opts: any }>;
@@ -58,10 +60,24 @@ vi.mock("@pulumi/kubernetes", () => {
   const mockSecret = class {};
   // eslint-disable-next-line @typescript-eslint/no-extraneous-class
   const mockPodDisruptionBudget = class {};
+  // eslint-disable-next-line @typescript-eslint/no-extraneous-class
+  const mockPersistentVolumeClaimPatch = class {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    constructor(name: string, args: any, opts: any) {
+      createdPvcPatches.push({ name, args, opts });
+    }
+  };
 
   return {
     helm: { v3: { Release: mockRelease } },
-    core: { v1: { Namespace: mockNamespace, ConfigMap: mockConfigMap, Secret: mockSecret } },
+    core: {
+      v1: {
+        Namespace: mockNamespace,
+        ConfigMap: mockConfigMap,
+        Secret: mockSecret,
+        PersistentVolumeClaimPatch: mockPersistentVolumeClaimPatch,
+      },
+    },
     policy: { v1: { PodDisruptionBudget: mockPodDisruptionBudget } },
     apiextensions: { CustomResource: mockCustomResource },
     // eslint-disable-next-line @typescript-eslint/no-extraneous-class
@@ -95,9 +111,16 @@ function makeCluster(name: string): ICluster {
 
 beforeEach(() => {
   createdReleases = [];
+  createdPvcPatches = [];
   createdNamespaces = [];
   createdCustomResources = [];
 });
+
+function findPrometheusRelease() {
+  const release = createdReleases.find((r) => r.name.includes("kube-prometheus-stack"));
+  if (!release) throw new Error("kube-prometheus-stack release was not created");
+  return release;
+}
 
 describe("observability stack — kube-prometheus-stack", () => {
   it("orders Traefik alerts after its namespace and Prometheus release", () => {
@@ -140,6 +163,313 @@ describe("observability stack — kube-prometheus-stack", () => {
     expect(release!.args.name.length).toBeLessThanOrEqual(53);
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
     expect(release!.args.values.prometheus.enabled).toBe(true);
+  });
+
+  it("preserves generated Prometheus settings with partial custom prometheusSpec values", () => {
+    createObservabilityStack("test", {
+      cluster: makeCluster("test"),
+      domain: "example.com",
+      prometheus: {
+        enabled: true,
+        retention: "7d",
+        retentionSize: "4GB",
+        storageGb: 5,
+        values: {
+          prometheus: { prometheusSpec: { additionalScrapeConfigs: [{ name: "custom" }] } },
+        },
+      },
+    });
+
+    const release = findPrometheusRelease();
+    const spec = release.args.values.prometheus.prometheusSpec;
+    expect(spec.retention).toBe("7d");
+    expect(spec.retentionSize).toBe("4GB");
+    expect(spec.storageSpec.volumeClaimTemplate.spec.resources.requests.storage).toBe("5Gi");
+    expect(spec.additionalScrapeConfigs).toEqual([{ name: "custom" }]);
+    expect(spec.paused).toBeUndefined();
+  });
+
+  it("preserves effective Prometheus overrides supplied through other chart values", () => {
+    createObservabilityStack("test", {
+      cluster: makeCluster("test"),
+      domain: "example.com",
+      prometheus: { enabled: true },
+      grafana: {
+        enabled: true,
+        values: { prometheus: { externalLabels: { owner: "platform" } } },
+      },
+    });
+
+    const release = findPrometheusRelease();
+    expect(release.args.values.prometheus.externalLabels).toEqual({ owner: "platform" });
+    expect(release.args.values.prometheus.prometheusSpec.retention).toBeUndefined();
+    expect(release.args.values.prometheus.prometheusSpec.storageSpec).toBeUndefined();
+  });
+
+  it("preserves Helm selector defaults omitted by a partial custom prometheusSpec", () => {
+    createObservabilityStack("test", {
+      cluster: makeCluster("test"),
+      domain: "example.com",
+      prometheus: {
+        enabled: true,
+        values: {
+          prometheus: { prometheusSpec: { additionalScrapeConfigs: [{ name: "custom" }] } },
+        },
+      },
+    });
+
+    const spec = findPrometheusRelease().args.values.prometheus.prometheusSpec;
+    expect(spec.serviceMonitorSelectorNilUsesHelmValues).toBeUndefined();
+    expect(spec.podMonitorSelectorNilUsesHelmValues).toBeUndefined();
+    expect(spec.ruleSelectorNilUsesHelmValues).toBeUndefined();
+    expect(spec.retention).toBeUndefined();
+    expect(spec.additionalScrapeConfigs).toEqual([{ name: "custom" }]);
+  });
+
+  it("does not add generated Prometheus ingress when a custom chart override omits it", () => {
+    createObservabilityStack("test", {
+      cluster: makeCluster("test"),
+      domain: "example.com",
+      prometheus: {
+        enabled: true,
+        expose: false,
+        values: { prometheus: { prometheusSpec: { retention: "7d" } } },
+      },
+    });
+
+    expect(findPrometheusRelease().args.values.prometheus.ingress).toBeUndefined();
+  });
+
+  it("keeps the custom chart enabled override for Prometheus", () => {
+    createObservabilityStack("test", {
+      cluster: makeCluster("test"),
+      domain: "example.com",
+      prometheus: { enabled: true },
+      grafana: {
+        enabled: true,
+        values: { prometheus: { enabled: false } },
+      },
+    });
+
+    const release = findPrometheusRelease();
+    expect(release.args.values.prometheus.enabled).toBe(false);
+  });
+
+  it("preserves custom non-PVC Prometheus storage instead of adding a claim template", () => {
+    createObservabilityStack("test", {
+      cluster: makeCluster("test"),
+      domain: "example.com",
+      prometheus: {
+        enabled: true,
+        values: { prometheus: { prometheusSpec: { storageSpec: { emptyDir: {} } } } },
+      },
+    });
+
+    const release = findPrometheusRelease();
+    expect(release.args.values.prometheus.prometheusSpec.storageSpec).toEqual({ emptyDir: {} });
+  });
+
+  it("preserves an explicitly empty Prometheus storage specification", () => {
+    createObservabilityStack("test", {
+      cluster: makeCluster("test"),
+      domain: "example.com",
+      prometheus: {
+        enabled: true,
+        values: { prometheus: { prometheusSpec: { storageSpec: {} } } },
+      },
+    });
+
+    expect(findPrometheusRelease().args.values.prometheus.prometheusSpec.storageSpec).toEqual({});
+  });
+
+  it("preserves omitted fields in a custom PVC claim template", () => {
+    createObservabilityStack("test", {
+      cluster: makeCluster("test"),
+      domain: "example.com",
+      prometheus: {
+        enabled: true,
+        values: {
+          prometheus: {
+            prometheusSpec: {
+              storageSpec: { volumeClaimTemplate: { spec: { accessModes: ["ReadWriteOnce"] } } },
+            },
+          },
+        },
+      },
+    });
+
+    const claimSpec =
+      findPrometheusRelease().args.values.prometheus.prometheusSpec.storageSpec.volumeClaimTemplate
+        .spec;
+    expect(claimSpec.storageClassName).toBeUndefined();
+    expect(claimSpec.resources?.requests?.storage).toBeUndefined();
+    expect(claimSpec.accessModes).toEqual(["ReadWriteOnce"]);
+  });
+
+  it("rejects PVC resizing with custom non-PVC storage", () => {
+    expect(() =>
+      createObservabilityStack("test", {
+        cluster: makeCluster("test"),
+        domain: "example.com",
+        prometheus: {
+          enabled: true,
+          storageGb: 10,
+          storageResize: { phase: "prepare" },
+          values: { prometheus: { prometheusSpec: { storageSpec: { emptyDir: {} } } } },
+        },
+      })
+    ).toThrow("requires prometheusSpec.storageSpec.volumeClaimTemplate");
+  });
+
+  it("rejects staged PVC resizing when custom chart values disable Prometheus", () => {
+    expect(() =>
+      createObservabilityStack("test", {
+        cluster: makeCluster("test"),
+        domain: "example.com",
+        prometheus: {
+          enabled: true,
+          storageGb: 10,
+          storageResize: { phase: "prepare" },
+          values: { prometheus: { enabled: false } },
+        },
+      })
+    ).toThrow("storageResize cannot be used when values.prometheus.enabled is false");
+  });
+
+  it("pauses Prometheus and patches named PVCs during staged expansion", () => {
+    createObservabilityStack("test", {
+      cluster: makeCluster("test"),
+      domain: "example.com",
+      prometheus: {
+        enabled: true,
+        storageGb: 10,
+        storageResize: {
+          phase: "expand",
+          pvcNames: ["prometheus-data-test-0"],
+          allowVolumeExpansion: true,
+        },
+      },
+    });
+
+    const release = findPrometheusRelease();
+    expect(release.args.values.prometheus.prometheusSpec.paused).toBe(true);
+    expect(
+      release.args.values.prometheus.prometheusSpec.storageSpec.volumeClaimTemplate.spec.resources
+        .requests.storage
+    ).toBe("10Gi");
+    expect(createdPvcPatches).toHaveLength(1);
+    const pvcPatch = createdPvcPatches[0];
+    expect(pvcPatch?.args).toEqual({
+      metadata: {
+        name: "prometheus-data-test-0",
+        namespace: "observability",
+        annotations: { "pulumi.com/patchForce": "true" },
+      },
+      spec: { resources: { requests: { storage: "10Gi" } } },
+    });
+    expect(pvcPatch?.opts.dependsOn).toContain(release.resource);
+  });
+
+  it("prepares a target size without patching PVCs until the expand stage", () => {
+    createObservabilityStack("test", {
+      cluster: makeCluster("test"),
+      domain: "example.com",
+      prometheus: {
+        enabled: true,
+        storageGb: 10,
+        storageResize: { phase: "prepare" },
+      },
+    });
+
+    const release = findPrometheusRelease();
+    const spec = release.args.values.prometheus.prometheusSpec;
+    expect(spec.paused).toBe(true);
+    expect(spec.storageSpec.volumeClaimTemplate.spec.resources.requests.storage).toBe("10Gi");
+    expect(createdPvcPatches).toHaveLength(0);
+  });
+
+  it("resumes Prometheus only in the resume stage", () => {
+    createObservabilityStack("test", {
+      cluster: makeCluster("test"),
+      domain: "example.com",
+      prometheus: {
+        enabled: true,
+        storageGb: 10,
+        storageResize: {
+          phase: "resume",
+          pvcNames: ["prometheus-data-test-0"],
+          allowVolumeExpansion: true,
+          statefulSetOrphanDeleted: true,
+        },
+      },
+    });
+
+    const release = findPrometheusRelease();
+    expect(release.args.values.prometheus.prometheusSpec.paused).toBe(false);
+    expect(createdPvcPatches).toHaveLength(1);
+  });
+
+  it("requires a valid target and expansion preflight for PVC resize", () => {
+    expect(() =>
+      createObservabilityStack("test", {
+        cluster: makeCluster("test"),
+        domain: "example.com",
+        prometheus: { enabled: true, storageGb: 0, storageResize: { phase: "prepare" } },
+      })
+    ).toThrow("positive storageGb target");
+
+    expect(() =>
+      createObservabilityStack("test", {
+        cluster: makeCluster("test"),
+        domain: "example.com",
+        prometheus: {
+          enabled: true,
+          storageGb: 10,
+          storageResize: { phase: "expand", pvcNames: ["prometheus-data-test-0"] },
+        },
+      })
+    ).toThrow("allowVolumeExpansion: true");
+
+    expect(() =>
+      createObservabilityStack("test", {
+        cluster: makeCluster("test"),
+        domain: "example.com",
+        prometheus: {
+          enabled: true,
+          storageGb: 10,
+          storageResize: {
+            phase: "resume",
+            pvcNames: ["prometheus-data-test-0"],
+            allowVolumeExpansion: true,
+          },
+        },
+      })
+    ).toThrow("statefulSetOrphanDeleted: true");
+  });
+
+  it("keeps existing PVC patch size unchanged while preparing a later expansion", () => {
+    createObservabilityStack("test", {
+      cluster: makeCluster("test"),
+      domain: "example.com",
+      prometheus: {
+        enabled: true,
+        storageGb: 15,
+        storageResize: {
+          phase: "prepare",
+          pvcNames: ["prometheus-data-test-0"],
+          pvcStorageGb: 10,
+          allowVolumeExpansion: true,
+        },
+      },
+    });
+
+    const release = findPrometheusRelease();
+    expect(release.args.values.prometheus.prometheusSpec.paused).toBe(true);
+    expect(
+      release.args.values.prometheus.prometheusSpec.storageSpec.volumeClaimTemplate.spec.resources
+        .requests.storage
+    ).toBe("15Gi");
+    expect(createdPvcPatches[0]?.args.spec.resources.requests.storage).toBe("10Gi");
   });
 
   it("disables community add-on dependencies using the chart condition keys", () => {

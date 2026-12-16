@@ -189,7 +189,7 @@ const DEFAULT_EMAIL_HTML = `<!doctype html>
           <tr><td style="padding:12px 28px">
             <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #D8E0E5;border-radius:4px">
               <tr><td style="padding:18px 20px">
-                <div style="font-size:17px;font-weight:bold;color:#0C2333">{{ .Labels.alertname }} <span style="font-size:12px;color:#34495E">· {{ .Labels.severity | toUpper }}</span></div>
+                <div style="font-size:17px;font-weight:bold;color:#0C2333">{{ .Labels.alertname }} <span style="font-size:12px;color:#34495E">· {{ .Labels.severity | toUpper }} · {{ .Status | toUpper }}</span></div>
                 {{ with .Annotations.summary }}<p style="margin:12px 0 6px;font-size:15px;font-weight:bold;color:#0C2333">{{ . }}</p>{{ end }}
                 {{ with .Annotations.description }}<p style="margin:6px 0 14px;line-height:1.5">{{ . }}</p>{{ end }}
                 <table role="presentation" cellspacing="0" cellpadding="0" style="font-size:13px;line-height:1.7">

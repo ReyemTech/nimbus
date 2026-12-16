@@ -36,6 +36,7 @@ describe("Alertmanager email templates", () => {
     expect(html).toContain("#ECF0F1");
     expect(html).toContain("FIRING");
     expect(html).toContain("RESOLVED");
+    expect(html).toContain("{{ .Status | toUpper }}");
     expect(html).toContain("{{ len .Alerts }}");
     expect(html).toContain(".Labels.pod");
     expect(html).toContain(".Labels.deployment");

@@ -1,5 +1,8 @@
 # Examples
 
+For Alertmanager receiver configuration and branded email template overrides, see the
+[Alertmanager email guide](alert-email.md).
+
 ## Trusted forwarded headers through a private NLB
 
 For a cluster on Nimbus-owned AWS networking, [enable the CloudFront entrypoint](api-reference.md#cloudfront-forwarded-headers-in-traefik)

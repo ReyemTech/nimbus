@@ -27,6 +27,12 @@ export interface IAlertEmailConfig {
   readonly to: string | string[];
   /** Email transport providing SMTP credentials. */
   readonly transport: IEmailTransport;
+  /** Alertmanager Go template for the email subject. */
+  readonly subject?: string;
+  /** Alertmanager Go template for the HTML body. */
+  readonly html?: string;
+  /** Alertmanager Go template for the plain text body. */
+  readonly text?: string;
 }
 
 /** Slack alert notification config. */

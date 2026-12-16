@@ -16,6 +16,7 @@
 
 - [Kubernetes access and portable ServiceAccount kubeconfigs](guides/kubernetes-access.md)
 - [Prometheus retention and PVC expansion](guides/prometheus-storage.md)
+- [Alertmanager email templates](alert-email.md): Reyem Tech defaults and caller overrides.
 - [Secrets](secrets.md)
 - [BCDR runbook](bcdr-runbook.md)
 - [Migration guide](migration-guide.md)

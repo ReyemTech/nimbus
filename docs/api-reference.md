@@ -45,6 +45,28 @@ For AWS EKS Route 53 split DNS, `externalDns.route53.privateHostedZones` opts in
 
 In split-zone mode, Helm-managed cert-manager uses public recursive DNS resolvers for DNS-01 self-checks. Configure `externalDns.route53.dns01RecursiveNameservers` to use resolvers reachable from your cluster. The EKS community cert-manager add-on is not supported with split DNS because Nimbus cannot configure its controller arguments through the add-on lifecycle.
 
+### Alertmanager email templates
+
+`createObservabilityStack` accepts optional Go templates at `alerts.email.subject`, `alerts.email.html`, and `alerts.email.text`. Omitted fields use readable Reyem Tech branded defaults; SMTP transport, recipient routing, and Slack routing remain unchanged. The HTML template uses email-safe inline styling and only includes an allowlist of alert labels and annotations. See the [Alertmanager email guide](alert-email.md) for the fields, branding, and override example.
+
+```typescript
+const observability = createObservabilityStack("monitoring", {
+  cluster,
+  domain: "reyem.tech",
+  prometheus: { enabled: true },
+  alertmanager: { enabled: true },
+  alerts: {
+    email: {
+      to: "ops@reyem.tech",
+      transport,
+      subject: "[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}",
+      html: "<h1>{{ .Status | toUpper }}: {{ .CommonLabels.alertname }}</h1>{{ range .Alerts }}<p>{{ .Annotations.summary }}</p>{{ end }}",
+      text: "{{ .Status | toUpper }}: {{ .CommonLabels.alertname }}",
+    },
+  },
+});
+```
+
 ### Prometheus retention and storage
 
 `createObservabilityStack` accepts `prometheus.retentionSize` for the Prometheus TSDB cap. Expanding existing Prometheus PVCs uses `prometheus.storageResize` stages and explicit PVC names; changing `storageGb` alone does not resize existing claims. See the [Prometheus retention and PVC expansion guide](guides/prometheus-storage.md) for preflight checks, Pulumi stages, the safe StatefulSet orphan-delete, and recovery steps.

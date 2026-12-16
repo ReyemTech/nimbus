@@ -166,6 +166,72 @@ export function createGlobalAlertRules(
 // Alertmanager config builder
 // ---------------------------------------------------------------------------
 
+const DEFAULT_EMAIL_SUBJECT = `[{{ .Status | toUpper }} · {{ len .Alerts }}] {{ with .CommonLabels.alertname }}{{ . }}{{ else }}Cluster alerts{{ end }} — Reyem Tech`;
+
+const DEFAULT_EMAIL_HTML = `<!doctype html>
+<html>
+  <body style="margin:0;background:#ECF0F1;color:#34495E;font-family:Arial,Helvetica,sans-serif">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ECF0F1;padding:24px 12px">
+      <tr><td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:640px;background:#ffffff;border-top:4px solid #00BC7D">
+          <tr><td style="padding:24px 28px;background:#0C2333;color:#ffffff">
+            <div style="font-size:20px;font-weight:bold;letter-spacing:.3px">Reyem Tech</div>
+            <div style="padding-top:5px;font-size:13px;color:#ECF0F1">Infrastructure alert</div>
+          </td></tr>
+          <tr><td style="padding:22px 28px 10px">
+            {{ if eq .Status "resolved" }}
+            <div style="display:inline-block;padding:7px 10px;background:#E6F6EF;color:#087A52;font-size:13px;font-weight:bold">RESOLVED · {{ len .Alerts }} {{ if eq (len .Alerts) 1 }}alert{{ else }}alerts{{ end }}</div>
+            {{ else }}
+            <div style="display:inline-block;padding:7px 10px;background:#FDECEC;color:#A32626;font-size:13px;font-weight:bold">FIRING · {{ len .Alerts }} {{ if eq (len .Alerts) 1 }}alert{{ else }}alerts{{ end }}</div>
+            {{ end }}
+          </td></tr>
+          {{ range .Alerts }}
+          <tr><td style="padding:12px 28px">
+            <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #D8E0E5;border-radius:4px">
+              <tr><td style="padding:18px 20px">
+                <div style="font-size:17px;font-weight:bold;color:#0C2333">{{ .Labels.alertname }} <span style="font-size:12px;color:#34495E">· {{ .Labels.severity | toUpper }} · {{ .Status | toUpper }}</span></div>
+                {{ with .Annotations.summary }}<p style="margin:12px 0 6px;font-size:15px;font-weight:bold;color:#0C2333">{{ . }}</p>{{ end }}
+                {{ with .Annotations.description }}<p style="margin:6px 0 14px;line-height:1.5">{{ . }}</p>{{ end }}
+                <table role="presentation" cellspacing="0" cellpadding="0" style="font-size:13px;line-height:1.7">
+                  {{ with .Labels.namespace }}<tr><td style="padding-right:10px;color:#667784">Namespace</td><td>{{ . }}</td></tr>{{ end }}
+                  {{ with .Labels.pod }}<tr><td style="padding-right:10px;color:#667784">Pod</td><td>{{ . }}</td></tr>{{ end }}
+                  {{ with .Labels.deployment }}<tr><td style="padding-right:10px;color:#667784">Deployment</td><td>{{ . }}</td></tr>{{ end }}
+                  {{ with .Labels.statefulset }}<tr><td style="padding-right:10px;color:#667784">StatefulSet</td><td>{{ . }}</td></tr>{{ end }}
+                  {{ with .Labels.daemonset }}<tr><td style="padding-right:10px;color:#667784">DaemonSet</td><td>{{ . }}</td></tr>{{ end }}
+                  {{ with .Labels.job }}<tr><td style="padding-right:10px;color:#667784">Job</td><td>{{ . }}</td></tr>{{ end }}
+                  {{ with .Labels.node }}<tr><td style="padding-right:10px;color:#667784">Node</td><td>{{ . }}</td></tr>{{ end }}
+                  <tr><td style="padding-right:10px;color:#667784">Started</td><td>{{ date "2006-01-02 15:04:05 MST" .StartsAt }}</td></tr>
+                </table>
+                {{ with .Annotations.runbook_url }}<p style="margin:14px 0 0"><a href="{{ . }}" style="color:#006E4A;font-weight:bold">View runbook</a></p>{{ end }}
+              </td></tr>
+            </table>
+          </td></tr>
+          {{ end }}
+          <tr><td style="padding:18px 28px;background:#ECF0F1;font-size:12px;color:#526675">Reyem Tech · Monitoring</td></tr>
+        </table>
+      </td></tr>
+    </table>
+  </body>
+</html>`;
+
+const DEFAULT_EMAIL_TEXT = `REYEM TECH — INFRASTRUCTURE ALERT
+{{ .Status | toUpper }} · {{ len .Alerts }} {{ if eq (len .Alerts) 1 }}alert{{ else }}alerts{{ end }}
+
+{{ range .Alerts }}{{ .Labels.alertname }} · {{ .Labels.severity | toUpper }} ({{ .Status | toUpper }})
+{{ with .Annotations.summary }}{{ . }}
+{{ end }}{{ with .Annotations.description }}{{ . }}
+{{ end }}{{ with .Labels.namespace }}Namespace: {{ . }}
+{{ end }}{{ with .Labels.pod }}Pod: {{ . }}
+{{ end }}{{ with .Labels.deployment }}Deployment: {{ . }}
+{{ end }}{{ with .Labels.statefulset }}StatefulSet: {{ . }}
+{{ end }}{{ with .Labels.daemonset }}DaemonSet: {{ . }}
+{{ end }}{{ with .Labels.job }}Job: {{ . }}
+{{ end }}{{ with .Labels.node }}Node: {{ . }}
+{{ end }}Started: {{ date "2006-01-02 15:04:05 MST" .StartsAt }}
+{{ with .Annotations.runbook_url }}Runbook: {{ . }}
+{{ end }}
+{{ end }}`;
+
 /**
  * Build Alertmanager Helm values for receivers and routes.
  *
@@ -193,13 +259,16 @@ export function buildAlertmanagerConfig(alertConfig: IAlertConfig): Record<strin
     const emailConfig = {
       to,
       from: transport.fromAddress,
+      send_resolved: true,
+      headers: { subject: alertConfig.email.subject ?? DEFAULT_EMAIL_SUBJECT },
+      html: alertConfig.email.html ?? DEFAULT_EMAIL_HTML,
+      text: alertConfig.email.text ?? DEFAULT_EMAIL_TEXT,
       smarthost: `${transport.host}:${transport.port}`,
       auth_username: transport.username,
       auth_password_file: transport.secretName
         ? `/etc/alertmanager/secrets/${transport.secretName}/password`
         : undefined,
       require_tls: true,
-      send_resolved: true,
     };
 
     receivers.push({ name: "email-critical", email_configs: [emailConfig] });

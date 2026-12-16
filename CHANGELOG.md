@@ -1,3 +1,15 @@
+# [3.35.0](https://github.com/ReyemTech/nimbus/compare/v3.34.0...v3.35.0) (2026-12-16)
+
+
+### Bug Fixes
+
+* **observability:** show per-alert status in HTML emails ([32499ef](https://github.com/ReyemTech/nimbus/commit/32499ef99ffb6ad23b8c1944ad2f6ba5e8a38a6d))
+
+
+### Features
+
+* **observability:** add readable Alertmanager email templates ([19e7878](https://github.com/ReyemTech/nimbus/commit/19e78785dd18d69d412afcdff8ecf44221874c53))
+
 # [3.34.0](https://github.com/ReyemTech/nimbus/compare/v3.33.0...v3.34.0) (2026-12-16)
 
 

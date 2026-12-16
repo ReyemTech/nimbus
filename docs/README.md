@@ -15,6 +15,7 @@
 ## Guides
 
 - [Kubernetes access and portable ServiceAccount kubeconfigs](guides/kubernetes-access.md)
+- [Prometheus retention and PVC expansion](guides/prometheus-storage.md)
 - [Secrets](secrets.md)
 - [BCDR runbook](bcdr-runbook.md)
 - [Migration guide](migration-guide.md)

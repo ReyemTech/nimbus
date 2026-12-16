@@ -55,7 +55,24 @@ export interface IPrometheusConfig {
   readonly expose?: boolean;
   /** Data retention period. Default: "15d". */
   readonly retention?: string;
-  /** Persistent volume size in GB. Default: 20. */
+  /** Maximum Prometheus TSDB size, such as "4GB" or "18GB". */
+  readonly retentionSize?: string;
+  /**
+   * Staged expansion of existing Prometheus PVCs. Set storageGb to the target
+   * size for every stage. PVC names are required for expand and resume. On a
+   * later resize, keep them in prepare and set pvcStorageGb to the prior size.
+   */
+  readonly storageResize?: {
+    readonly phase: "prepare" | "expand" | "resume";
+    readonly pvcNames?: readonly string[];
+    /** Previous PVC size in GB when preparing a later expansion. */
+    readonly pvcStorageGb?: number;
+    /** Confirm the preflight that the bound StorageClass allows expansion. */
+    readonly allowVolumeExpansion?: boolean;
+    /** Required confirmation that the generated StatefulSet was orphan-deleted. */
+    readonly statefulSetOrphanDeleted?: boolean;
+  };
+  /** Persistent volume size in GB. Default: 20; use storageResize for existing claims. */
   readonly storageGb?: number;
   /** Storage performance tier mapped to cluster storage class. */
   readonly storageTier?: StorageTier;

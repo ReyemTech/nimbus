@@ -1,3 +1,10 @@
+# [3.36.0](https://github.com/ReyemTech/nimbus/compare/v3.35.0...v3.36.0) (2026-12-16)
+
+
+### Features
+
+* support Argo CD delivery for Headlamp and Tailscale ([2ee0a94](https://github.com/ReyemTech/nimbus/commit/2ee0a943188eb37f508cc936dda34563eb6f81cc))
+
 # [3.35.0](https://github.com/ReyemTech/nimbus/compare/v3.34.0...v3.35.0) (2026-12-16)
 
 

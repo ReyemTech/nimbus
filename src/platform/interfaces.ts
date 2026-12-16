@@ -142,6 +142,12 @@ export interface IHeadlampPluginsConfig {
 
 /** Headlamp Kubernetes dashboard configuration. */
 export interface IHeadlampConfig extends IPlatformComponentConfig {
+  /** Deliver via Argo CD. Requires a pinned chart version and Argo CD bootstrap. */
+  readonly delivery?: {
+    readonly mode: "argocd";
+    readonly automated?: boolean;
+    readonly releaseName?: string;
+  };
   /** Enable the dashboard. Defaults to false. */
   readonly enabled?: boolean;
   /**

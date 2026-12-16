@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const deployments: any[] = [];
 const budgets: any[] = [];
 const releases: any[] = [];
+const customResources: any[] = [];
 vi.mock("../../src/utils/ensure-namespace", () => ({ ensureNamespace: () => ({}) }));
 vi.mock("@pulumi/kubernetes", () => {
   class Resource {
@@ -31,6 +32,12 @@ vi.mock("@pulumi/kubernetes", () => {
       budgets.push(this);
     }
   }
+  class CustomResource extends Resource {
+    constructor(name: string, args: any, opts: any) {
+      super(name, args, opts);
+      customResources.push(this);
+    }
+  }
   class Generic extends Resource {
     spec: any = { clusterIP: "10.0.0.1" };
   }
@@ -41,7 +48,7 @@ vi.mock("@pulumi/kubernetes", () => {
     core: {
       v1: { ConfigMap: Generic, Service: Generic, Namespace: Generic, ServicePatch: Generic },
     },
-    apiextensions: { CustomResource: Generic },
+    apiextensions: { CustomResource },
   };
 });
 import { deployAccessDns } from "../../src/access/dns";
@@ -53,6 +60,7 @@ afterEach(() => {
   deployments.length = 0;
   budgets.length = 0;
   releases.length = 0;
+  customResources.length = 0;
 });
 
 describe("access workload availability resources", () => {
@@ -418,5 +426,86 @@ describe("access workload availability resources", () => {
       },
     });
     expect(budgets.at(3)?.args.spec.selector.matchLabels).toEqual({ app: "operator-" });
+  });
+});
+
+describe("Tailscale Argo delivery", () => {
+  const config = (stage: "bootstrap" | "ready") => ({
+    provider: "tailscale" as const,
+    cluster: { provider: {} } as any,
+    tailscale: {
+      oauthClientId: "client-id",
+      oauthClientSecret: "client-secret",
+      routes: ["10.0.0.0/8"],
+      version: "1.106.6",
+      delivery: {
+        mode: "argocd" as const,
+        stage,
+        acknowledgeBootstrapMayDeleteExistingResources: true as const,
+        oauthSecretName: "operator-credentials",
+        argocdRelease: {} as any,
+        automated: true,
+      },
+    },
+  });
+  it("uses and validates an existing physical Helm release name", () => {
+    const base = config("bootstrap");
+    const delivery = { ...base.tailscale.delivery, releaseName: "existing-123" };
+    deployTailscale("test", { ...base, tailscale: { ...base.tailscale, delivery } });
+    expect(customResources.at(-1).args.spec.source.helm.releaseName).toBe("existing-123");
+    expect(() =>
+      deployTailscale("test", {
+        ...base,
+        tailscale: { ...base.tailscale, delivery: { ...delivery, releaseName: "INVALID" } },
+      })
+    ).toThrow();
+  });
+  it("creates only an Application during bootstrap without credentials", () => {
+    const result = deployTailscale("test", config("bootstrap"));
+    expect(releases).toHaveLength(0);
+    expect(customResources).toHaveLength(1);
+    expect(result.helmRelease).toBeUndefined();
+    expect(result.argoApplication).toBe(customResources[0]);
+    const spec = customResources[0].args.spec;
+    expect(spec.source.targetRevision).toBe("1.106.6");
+    expect(spec.source.helm.values).toContain("operator-credentials");
+    expect(JSON.stringify(spec)).not.toContain("client-secret");
+    expect(JSON.stringify(spec)).not.toContain("client-id");
+  });
+  it("requires explicit acknowledgement before bootstrap can omit resources", () => {
+    const base = config("bootstrap");
+    expect(() =>
+      deployTailscale("test", {
+        ...base,
+        tailscale: {
+          ...base.tailscale,
+          delivery: {
+            ...base.tailscale.delivery,
+            acknowledgeBootstrapMayDeleteExistingResources: undefined,
+          },
+        },
+      })
+    ).toThrow(/acknowledgment/);
+    expect(customResources).toHaveLength(0);
+  });
+  it("creates Connector only in the ready stage", () => {
+    const result = deployTailscale("test", config("ready"));
+    expect(customResources.map((resource) => resource.args.kind)).toEqual([
+      "Application",
+      "Connector",
+    ]);
+    expect(customResources[1].opts.dependsOn).toContain(result.argoApplication);
+  });
+  it("rejects uninspected versions and raw values", () => {
+    const base = config("bootstrap");
+    expect(() =>
+      deployTailscale("test", { ...base, tailscale: { ...base.tailscale, version: "1.92.3" } })
+    ).toThrow();
+    expect(() =>
+      deployTailscale("test", {
+        ...base,
+        tailscale: { ...base.tailscale, values: { oauth: { clientSecret: "secret" } } },
+      })
+    ).toThrow();
   });
 });

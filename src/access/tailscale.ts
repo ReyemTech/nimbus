@@ -9,7 +9,8 @@
 
 import * as k8s from "@pulumi/kubernetes";
 import * as pulumi from "@pulumi/pulumi";
-import type { ITailscaleGatewayConfig, IAccessGateway } from "./interfaces";
+import { stringify as stringifyYaml } from "yaml";
+import type { ITailscaleGatewayConfig, IAccessGatewayResult } from "./interfaces";
 import { deployAccessDns } from "./dns";
 import { deployAccessProxy } from "./proxy";
 import { TailscaleSplitDns } from "./tailscale-dns";
@@ -21,7 +22,10 @@ const NAMESPACE = "access";
 /**
  * Deploy Tailscale access gateway.
  */
-export function deployTailscale(name: string, config: ITailscaleGatewayConfig): IAccessGateway {
+export function deployTailscale(
+  name: string,
+  config: ITailscaleGatewayConfig
+): IAccessGatewayResult {
   const provider = config.cluster.provider;
   const prefix = config.hostnamePrefix ?? name;
   const tags = config.tailscale.tags ?? ["tag:k8s"];
@@ -34,32 +38,87 @@ export function deployTailscale(name: string, config: ITailscaleGatewayConfig): 
       "Tailscale scheduling is not supported by its Helm chart (replicas are fixed at 1 and typed spread is unavailable; use raw chart placement values)"
     );
   }
+  const delivery = config.tailscale.delivery;
+  if (
+    delivery &&
+    (config.tailscale.version !== "1.106.6" ||
+      config.tailscale.values ||
+      (delivery.releaseName !== undefined &&
+        (delivery.releaseName.length > 53 ||
+          !/^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/.test(
+            delivery.releaseName
+          ))) ||
+      !delivery.oauthSecretName.trim() ||
+      !delivery.argocdRelease ||
+      !["bootstrap", "ready"].includes(delivery.stage) ||
+      (delivery.stage === "bootstrap" &&
+        delivery.acknowledgeBootstrapMayDeleteExistingResources !== true))
+  ) {
+    throw new Error(
+      "Tailscale Argo delivery requires chart 1.106.6, an existing OAuth Secret, Argo release dependency, no raw values, and explicit bootstrap deletion acknowledgment."
+    );
+  }
   const nsResource = ensureNamespace(NAMESPACE, provider);
+  const argoApplication = delivery
+    ? new k8s.apiextensions.CustomResource(
+        `${releaseName}-app`,
+        {
+          apiVersion: "argoproj.io/v1alpha1",
+          kind: "Application",
+          metadata: { name: releaseName, namespace: "argocd" },
+          spec: {
+            project: "default",
+            source: {
+              repoURL: "https://pkgs.tailscale.com/helmcharts",
+              chart: "tailscale-operator",
+              targetRevision: "1.106.6",
+              helm: {
+                releaseName: delivery.releaseName ?? releaseName,
+                values: stringifyYaml({
+                  oauthSecretVolume: { secret: { secretName: delivery.oauthSecretName } },
+                  ...(tags.length > 0 && { operatorConfig: { defaultTags: tags } }),
+                }),
+              },
+            },
+            destination: { server: "https://kubernetes.default.svc", namespace: NAMESPACE },
+            ...(delivery.automated ? { syncPolicy: { automated: {} } } : {}),
+          },
+        },
+        { provider, dependsOn: [nsResource, delivery.argocdRelease] }
+      )
+    : undefined;
+  if (delivery?.stage === "bootstrap" && argoApplication) {
+    return { name, provider: "tailscale", namespace: NAMESPACE, argoApplication };
+  }
 
   // Tailscale Operator Helm chart — uses OAuth client credentials
-  const helmRelease = new k8s.helm.v3.Release(
-    releaseName,
-    {
-      chart: "tailscale-operator",
-      repositoryOpts: { repo: "https://pkgs.tailscale.com/helmcharts" },
-      version: config.tailscale.version,
-      namespace: NAMESPACE,
-      createNamespace: false,
-      values: {
-        oauth: {
-          clientId: config.tailscale.oauthClientId,
-          clientSecret: config.tailscale.oauthClientSecret,
-        },
-        ...(tags.length > 0 && {
-          operatorConfig: {
-            defaultTags: tags,
+  const helmRelease = !delivery
+    ? new k8s.helm.v3.Release(
+        releaseName,
+        {
+          chart: "tailscale-operator",
+          repositoryOpts: { repo: "https://pkgs.tailscale.com/helmcharts" },
+          version: config.tailscale.version,
+          namespace: NAMESPACE,
+          createNamespace: false,
+          values: {
+            oauth: {
+              clientId: config.tailscale.oauthClientId,
+              clientSecret: config.tailscale.oauthClientSecret,
+            },
+            ...(tags.length > 0 && {
+              operatorConfig: {
+                defaultTags: tags,
+              },
+            }),
+            ...config.tailscale.values,
           },
-        }),
-        ...config.tailscale.values,
-      },
-    },
-    { provider, dependsOn: [nsResource] }
-  );
+        },
+        { provider, dependsOn: [nsResource] }
+      )
+    : undefined;
+  const operator = helmRelease ?? argoApplication;
+  if (!operator) throw new Error("Tailscale operator was not created.");
   const operatorBudget = resolvePodDisruptionBudget(config.tailscale.podDisruptionBudget ?? {}, 1);
   const rawValues = config.tailscale.values ?? {};
   const nameOverride = typeof rawValues.nameOverride === "string" ? rawValues.nameOverride : "";
@@ -90,7 +149,7 @@ export function deployTailscale(name: string, config: ITailscaleGatewayConfig): 
           },
         },
       },
-      { provider, dependsOn: [helmRelease] }
+      { provider, dependsOn: [operator] }
     );
 
   // Connector CRD — advertise subnet routes
@@ -107,7 +166,7 @@ export function deployTailscale(name: string, config: ITailscaleGatewayConfig): 
         },
       },
     },
-    { provider, dependsOn: [helmRelease] }
+    { provider, dependsOn: [operator] }
   );
 
   // Expose services via Tailscale — annotate original K8s Services (not aliases)
@@ -131,7 +190,7 @@ export function deployTailscale(name: string, config: ITailscaleGatewayConfig): 
               },
             },
           },
-          { provider, dependsOn: [helmRelease] }
+          { provider, dependsOn: [operator] }
         );
       });
     }
@@ -174,14 +233,12 @@ export function deployTailscale(name: string, config: ITailscaleGatewayConfig): 
         domain: dns.zone,
         nameservers: [dns.clusterIp],
       },
-      { dependsOn: [helmRelease] }
+      { dependsOn: [operator] }
     );
   }
 
-  return {
-    name,
-    provider: "tailscale",
-    namespace: NAMESPACE,
-    helmRelease,
-  };
+  if (argoApplication)
+    return { name, provider: "tailscale", namespace: NAMESPACE, argoApplication };
+  if (helmRelease) return { name, provider: "tailscale", namespace: NAMESPACE, helmRelease };
+  throw new Error("Tailscale operator was not created.");
 }

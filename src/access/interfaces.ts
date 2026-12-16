@@ -72,6 +72,18 @@ export interface IAccessDnsConfig {
 
 /** Tailscale-specific configuration. */
 export interface ITailscaleConfig {
+  /** Staged Argo delivery. Confirm CRD establishment and application health before ready. */
+  readonly delivery?: {
+    readonly mode: "argocd";
+    readonly stage: "bootstrap" | "ready";
+    /** Bootstrap omits dependent resources and can delete them from an existing stack. */
+    readonly acknowledgeBootstrapMayDeleteExistingResources?: true;
+    /** Existing physical Helm release name when adopting an installation. */
+    readonly releaseName?: string;
+    readonly oauthSecretName: string;
+    readonly argocdRelease: pulumi.Resource;
+    readonly automated?: boolean;
+  };
   readonly podDisruptionBudget?: IPodDisruptionBudgetConfig;
   readonly scheduling?: IPodSchedulingConfig;
   /** OAuth client ID (generate at Tailscale admin → Settings → OAuth). */
@@ -147,6 +159,26 @@ export interface IAccessGateway {
   readonly provider: AccessGatewayProvider;
   readonly namespace: string;
   readonly helmRelease: k8s.helm.v3.Release;
+  readonly argoApplication?: undefined;
   readonly serverPublicKey?: pulumi.Output<string>;
   readonly clientConfigs?: pulumi.Output<Record<string, string>>;
 }
+
+/** Access gateway delivered by Argo CD instead of Helm. */
+export interface IArgoAccessGateway extends Omit<
+  IAccessGateway,
+  "helmRelease" | "argoApplication"
+> {
+  readonly helmRelease?: undefined;
+  readonly argoApplication: k8s.apiextensions.CustomResource;
+}
+
+export type IAccessGatewayResult = IAccessGateway | IArgoAccessGateway;
+export type IHelmTailscaleGatewayConfig = ITailscaleGatewayConfig & {
+  readonly tailscale: ITailscaleConfig & { readonly delivery?: undefined };
+};
+export type IArgoTailscaleGatewayConfig = ITailscaleGatewayConfig & {
+  readonly tailscale: ITailscaleConfig & {
+    readonly delivery: NonNullable<ITailscaleConfig["delivery"]>;
+  };
+};

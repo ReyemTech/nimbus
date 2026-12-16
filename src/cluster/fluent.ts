@@ -17,8 +17,11 @@ export function withClusterFluentOperations<T extends ICluster>(
   const operations: IClusterFluentOperations = {
     createServiceAccountAccess: (name, config) =>
       createServiceAccountAccess(name, { ...config, cluster }),
-    createAccessGateway: (name, config) =>
-      createAccessGateway(name, { ...config, cluster } as IAccessGatewayConfig),
+    createAccessGateway: ((name, config) =>
+      createAccessGateway(name, {
+        ...config,
+        cluster,
+      } as IAccessGatewayConfig)) as IClusterFluentOperations["createAccessGateway"],
     createPlatformStack: (name, config) => createPlatformStack(name, { ...config, cluster }),
     createObservabilityStack: (name, config) =>
       createObservabilityStack(name, { ...config, cluster }),

@@ -45,7 +45,22 @@ export function deployHeadlamp(
   provider: k8s.Provider,
   defaultVersion: string | undefined,
   dependsOn: ReadonlyArray<pulumi.Resource> = []
-): k8s.helm.v3.Release {
+): k8s.helm.v3.Release | k8s.apiextensions.CustomResource {
+  if (
+    config.delivery &&
+    (config.version !== "0.46.0" ||
+      config.values ||
+      config.expose !== false ||
+      (config.delivery.releaseName !== undefined &&
+        (config.delivery.releaseName.length > 53 ||
+          !/^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/.test(
+            config.delivery.releaseName
+          ))))
+  ) {
+    throw new Error(
+      "Argo CD Headlamp requires chart version 0.46.0, no raw values, and expose: false; expose only after sync."
+    );
+  }
   const namespace = config.namespace ?? "headlamp";
   const namespaceResource = ensureNamespace(namespace, provider);
   const pluginConfig = {
@@ -118,21 +133,46 @@ export function deployHeadlamp(
       : { enabled: false },
   });
 
-  const release = new k8s.helm.v3.Release(
-    `${name}-headlamp`,
-    {
-      chart: "headlamp",
-      repositoryOpts: { repo: "https://kubernetes-sigs.github.io/headlamp/" },
-      version: config.version ?? defaultVersion,
-      namespace,
-      createNamespace: false,
-      values,
-    },
-    {
-      provider,
-      dependsOn: [namespaceResource, ...(readerRole ? [readerRole] : []), ...dependsOn],
-    }
-  );
+  const dependencies = [namespaceResource, ...(readerRole ? [readerRole] : []), ...dependsOn];
+  const release = config.delivery
+    ? new k8s.apiextensions.CustomResource(
+        `${name}-headlamp-app`,
+        {
+          apiVersion: "argoproj.io/v1alpha1",
+          kind: "Application",
+          metadata: { name: `${name}-headlamp`, namespace: "argocd" },
+          spec: {
+            project: "default",
+            source: {
+              repoURL: "https://kubernetes-sigs.github.io/headlamp/",
+              chart: "headlamp",
+              targetRevision: config.version,
+              helm: {
+                releaseName: config.delivery.releaseName ?? `${name}-headlamp`,
+                values: stringifyYaml(values),
+              },
+            },
+            destination: { server: "https://kubernetes.default.svc", namespace },
+            ...(config.delivery.automated ? { syncPolicy: { automated: {} } } : {}),
+          },
+        },
+        { provider, dependsOn: dependencies }
+      )
+    : new k8s.helm.v3.Release(
+        `${name}-headlamp`,
+        {
+          chart: "headlamp",
+          repositoryOpts: { repo: "https://kubernetes-sigs.github.io/headlamp/" },
+          version: config.version ?? defaultVersion,
+          namespace,
+          createNamespace: false,
+          values,
+        },
+        {
+          provider,
+          dependsOn: [namespaceResource, ...(readerRole ? [readerRole] : []), ...dependsOn],
+        }
+      );
 
   if (useServiceAccountToken) {
     // The chart's default RoleBinding has an immutable roleRef. Keep this binding

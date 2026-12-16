@@ -603,7 +603,10 @@ function deployToCluster(
     if (components["cert-manager"]) headlampDependencies.push(components["cert-manager"]);
     if (components["argocd"]) headlampDependencies.push(components["argocd"]);
 
-    components["headlamp"] = deployHeadlamp(
+    if (config.headlamp.delivery && !components["argocd"]) {
+      throw new Error("Argo CD Headlamp delivery requires Argo CD bootstrap in this stack.");
+    }
+    const headlamp = deployHeadlamp(
       name,
       config.headlamp,
       plugins,
@@ -611,6 +614,8 @@ function deployToCluster(
       DEFAULT_VERSIONS.headlamp,
       headlampDependencies
     );
+    if (config.headlamp.delivery) providerResources["headlamp"] = headlamp;
+    else components["headlamp"] = headlamp as k8s.helm.v3.Release;
   }
 
   // 12. Robot blocking header — for staging environments

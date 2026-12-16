@@ -7,7 +7,15 @@
  * @module access
  */
 
-import type { IAccessGatewayConfig, IAccessGateway } from "./interfaces";
+import type {
+  IAccessGatewayConfig,
+  IAccessGateway,
+  IAccessGatewayResult,
+  IArgoAccessGateway,
+  IHelmTailscaleGatewayConfig,
+  IArgoTailscaleGatewayConfig,
+  IWireGuardGatewayConfig,
+} from "./interfaces";
 import { deployTailscale } from "./tailscale";
 import { deployWireGuard } from "./wireguard";
 import { assertNever } from "../types";
@@ -29,6 +37,10 @@ export type {
   IWireGuardGatewayConfig,
   IAccessGatewayConfig,
   IAccessGateway,
+  IArgoAccessGateway,
+  IAccessGatewayResult,
+  IHelmTailscaleGatewayConfig,
+  IArgoTailscaleGatewayConfig,
 } from "./interfaces";
 export { ACCESS_GATEWAY_PROVIDERS } from "./interfaces";
 
@@ -49,7 +61,22 @@ export { ACCESS_GATEWAY_PROVIDERS } from "./interfaces";
  * });
  * ```
  */
-export function createAccessGateway(name: string, config: IAccessGatewayConfig): IAccessGateway {
+export function createAccessGateway(
+  name: string,
+  config: IHelmTailscaleGatewayConfig | IWireGuardGatewayConfig
+): IAccessGateway;
+export function createAccessGateway(
+  name: string,
+  config: IArgoTailscaleGatewayConfig
+): IArgoAccessGateway;
+export function createAccessGateway(
+  name: string,
+  config: IAccessGatewayConfig
+): IAccessGatewayResult;
+export function createAccessGateway(
+  name: string,
+  config: IAccessGatewayConfig
+): IAccessGatewayResult {
   switch (config.provider) {
     case "tailscale":
       return deployTailscale(name, config);

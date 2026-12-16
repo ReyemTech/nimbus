@@ -8,8 +8,19 @@ const mockCreatedRoles: any[] = [];
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockCreatedBindings: any[] = [];
 const mockNamespace = {};
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockApplications: any[] = [];
 
 vi.mock("@pulumi/kubernetes", () => ({
+  apiextensions: {
+    // eslint-disable-next-line @typescript-eslint/no-extraneous-class
+    CustomResource: class {
+      constructor(name: string, args: unknown, opts: unknown) {
+        Object.assign(this, { name, args, opts });
+        mockApplications.push(this);
+      }
+    },
+  },
   helm: {
     v3: {
       // eslint-disable-next-line @typescript-eslint/no-extraneous-class
@@ -347,5 +358,57 @@ describe("deployHeadlamp", () => {
 
     expect(mockCreatedReleases[0]?.args.values.pluginsManager).toMatchObject({ enabled: false });
     expect(mockCreatedReleases[0]?.args.values.config.staticPlugins.enabled).toBe(false);
+  });
+});
+
+describe("Headlamp Argo delivery", () => {
+  it("uses a pinned chart without creating a Helm release", () => {
+    const releases = mockCreatedReleases.length;
+    const app = deployHeadlamp(
+      "prod",
+      {
+        enabled: true,
+        expose: false,
+        version: "0.46.0",
+        delivery: { mode: "argocd", automated: true, releaseName: "existing-123" },
+      },
+      [],
+      {} as never,
+      undefined
+    ) as unknown as {
+      args: {
+        spec: {
+          source: { targetRevision: string; helm: { releaseName: string } };
+          syncPolicy: unknown;
+        };
+      };
+    };
+    expect(mockCreatedReleases).toHaveLength(releases);
+    expect(app.args.spec.source.targetRevision).toBe("0.46.0");
+    expect(app.args.spec.source.helm.releaseName).toBe("existing-123");
+    expect(app.args.spec.syncPolicy).toEqual({ automated: {} });
+  });
+  it("rejects unpinned, exposed, and raw-value configurations", () => {
+    expect(() =>
+      deployHeadlamp(
+        "p",
+        { delivery: { mode: "argocd", releaseName: "INVALID" }, expose: false, version: "0.46.0" },
+        [],
+        {} as never,
+        undefined
+      )
+    ).toThrow();
+    expect(() =>
+      deployHeadlamp("p", { delivery: { mode: "argocd" } }, [], {} as never, undefined)
+    ).toThrow();
+    expect(() =>
+      deployHeadlamp(
+        "p",
+        { delivery: { mode: "argocd" }, expose: false, version: "1", values: { secret: "x" } },
+        [],
+        {} as never,
+        undefined
+      )
+    ).toThrow();
   });
 });

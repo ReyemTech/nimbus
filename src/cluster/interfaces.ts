@@ -196,6 +196,11 @@ import type {
   IServiceAccountAccessConfig,
   IAccessGateway,
   IAccessGatewayConfig,
+  IAccessGatewayResult,
+  IArgoAccessGateway,
+  IHelmTailscaleGatewayConfig,
+  IArgoTailscaleGatewayConfig,
+  IWireGuardGatewayConfig,
 } from "../access/interfaces";
 import type { IPlatformStack, IPlatformStackConfig } from "../platform/interfaces";
 import type { IObservabilityStack, IObservabilityStackConfig } from "../observability/interfaces";
@@ -216,7 +221,18 @@ export interface IClusterFluentOperations {
     name: string,
     config: WithoutCluster<IServiceAccountAccessConfig>
   ): IServiceAccountAccess;
-  createAccessGateway(name: string, config: WithoutCluster<IAccessGatewayConfig>): IAccessGateway;
+  createAccessGateway(
+    name: string,
+    config: WithoutCluster<IHelmTailscaleGatewayConfig | IWireGuardGatewayConfig>
+  ): IAccessGateway;
+  createAccessGateway(
+    name: string,
+    config: WithoutCluster<IArgoTailscaleGatewayConfig>
+  ): IArgoAccessGateway;
+  createAccessGateway(
+    name: string,
+    config: WithoutCluster<IAccessGatewayConfig>
+  ): IAccessGatewayResult;
   createPlatformStack(
     name: string,
     config: Omit<IPlatformStackConfig, "cluster">

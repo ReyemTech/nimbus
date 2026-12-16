@@ -1,3 +1,15 @@
+# [3.34.0](https://github.com/ReyemTech/nimbus/compare/v3.33.0...v3.34.0) (2026-12-16)
+
+
+### Bug Fixes
+
+* **observability:** preserve Prometheus PVC mount settings ([e1ff34f](https://github.com/ReyemTech/nimbus/commit/e1ff34fa33ac5bf96c481331f068282746df8455))
+
+
+### Features
+
+* **observability:** add Prometheus retention and safe PVC resize ([d413892](https://github.com/ReyemTech/nimbus/commit/d413892a4fb43f5b7707536ea8737a9b8ed1572b))
+
 # [3.33.0](https://github.com/ReyemTech/nimbus/compare/v3.32.0...v3.33.0) (2026-12-11)
 
 

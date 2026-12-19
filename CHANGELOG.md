@@ -1,3 +1,15 @@
+# [4.0.0](https://github.com/ReyemTech/nimbus/compare/v3.36.0...v4.0.0) (2026-12-19)
+
+
+### Features
+
+* remove Rackspace Spot provider ([6eaf0da](https://github.com/ReyemTech/nimbus/commit/6eaf0da8d7b2b9019c664242cc69d7e1a5c849ad))
+
+
+### BREAKING CHANGES
+
+* Remove the Rackspace Spot provider and its public API.
+
 # [3.36.0](https://github.com/ReyemTech/nimbus/compare/v3.35.0...v3.36.0) (2026-12-16)
 
 

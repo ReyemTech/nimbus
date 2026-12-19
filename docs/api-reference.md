@@ -7,7 +7,7 @@ Nimbus exports provider-agnostic factories from `@reyemtech/nimbus`, plus provid
 | Factory                                    | Purpose                                                                                                    |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
 | `createNetwork(name, config)`              | Create or attach provider networking.                                                                      |
-| `createCluster(name, config, network?)`    | Create EKS, AKS, or Rackspace Spot cluster; multi-cloud targets return one cluster per provider.           |
+| `createCluster(name, config, network?)`    | Create EKS or AKS cluster; multi-cloud targets return one cluster per provider.           |
 | `createDns(name, config)`                  | Create DNS zones and records.                                                                              |
 | `createSecrets(name, config)`              | Create a provider-backed secrets store.                                                                    |
 | `createPlatformStack(name, config)`        | Install cluster platform services, including ingress, DNS automation, cert-manager, and optional Headlamp. |
@@ -19,7 +19,7 @@ Nimbus exports provider-agnostic factories from `@reyemtech/nimbus`, plus provid
 | `createGlobalLoadBalancer(name, config)`   | Configure global traffic distribution.                                                                     |
 | `createStateBackend(name, config)`         | Configure cloud object storage and locking for Pulumi state.                                               |
 
-See provider guides for cloud-specific options: [AWS](providers/aws.md), [Azure](providers/azure.md), and [Rackspace](providers/rackspace.md).
+See provider guides for cloud-specific options: [AWS](providers/aws.md), [Azure](providers/azure.md).
 
 ## Cluster results and fluent conveniences
 
@@ -496,5 +496,5 @@ transaction as the rest of the applying script, so `CREATE INDEX CONCURRENTLY`,
 - [Examples](examples.md)
 - [AWS/EKS details](providers/aws.md)
 - [Azure/AKS details](providers/azure.md)
-- [Rackspace modes and state ownership](providers/rackspace.md)
+
 - [Documentation index](README.md)

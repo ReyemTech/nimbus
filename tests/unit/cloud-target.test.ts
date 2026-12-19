@@ -13,7 +13,7 @@ describe("isCloudProvider", () => {
     expect(isCloudProvider("aws")).toBe(true);
     expect(isCloudProvider("azure")).toBe(true);
     expect(isCloudProvider("gcp")).toBe(true);
-    expect(isCloudProvider("rackspace")).toBe(true);
+    expect(isCloudProvider("rackspace")).toBe(false);
   });
 
   it("returns false for invalid values", () => {
@@ -31,7 +31,7 @@ describe("isCloudTarget", () => {
     expect(isCloudTarget({ provider: "aws" })).toBe(true);
     expect(isCloudTarget({ provider: "azure", region: "canadacentral" })).toBe(true);
     expect(isCloudTarget({ provider: "gcp", region: "us-central1" })).toBe(true);
-    expect(isCloudTarget({ provider: "rackspace" })).toBe(true);
+    expect(isCloudTarget({ provider: "rackspace" })).toBe(false);
   });
 
   it("returns false for invalid values", () => {
@@ -99,10 +99,6 @@ describe("DEFAULT_REGIONS", () => {
       expect(typeof DEFAULT_REGIONS[provider]).toBe("string");
     }
   });
-
-  it("includes rackspace", () => {
-    expect(DEFAULT_REGIONS.rackspace).toBe("us-east-iad-1");
-  });
 });
 
 describe("CLOUD_PROVIDERS", () => {
@@ -110,7 +106,7 @@ describe("CLOUD_PROVIDERS", () => {
     expect(CLOUD_PROVIDERS).toContain("aws");
     expect(CLOUD_PROVIDERS).toContain("azure");
     expect(CLOUD_PROVIDERS).toContain("gcp");
-    expect(CLOUD_PROVIDERS).toContain("rackspace");
-    expect(CLOUD_PROVIDERS).toHaveLength(4);
+    expect(CLOUD_PROVIDERS).not.toContain("rackspace");
+    expect(CLOUD_PROVIDERS).toHaveLength(3);
   });
 });

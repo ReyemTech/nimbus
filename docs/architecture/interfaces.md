@@ -55,7 +55,7 @@ When `cloud` is a string (e.g., `"aws"`), the factory looks up the region from t
 
 ### ICluster
 
-Abstracts Kubernetes cluster provisioning across EKS, AKS, Rackspace Spot, and GKE.
+Abstracts Kubernetes cluster provisioning across EKS, AKS, and GKE.
 
 ```typescript
 /** Node pool configuration */
@@ -116,7 +116,7 @@ interface ICluster {
 
 ### INetwork
 
-Abstracts VPC (AWS), VNet (Azure), or skips networking for hosted K8s (Rackspace).
+Abstracts VPC (AWS) or VNet (Azure).
 
 ```typescript
 /** NAT strategy */
@@ -159,7 +159,7 @@ interface INetwork {
 **Audit-informed decisions:**
 
 - `NatStrategy` with `"fck-nat"` option — DoNotCarry pays $101/mo for NAT Gateway
-- Network may be optional (ReyemTech on Rackspace has no custom networking)
+- Network may be optional
 - CIDR auto-offset for multi-cloud (avoid overlaps for peering/mesh)
 
 ### IDns

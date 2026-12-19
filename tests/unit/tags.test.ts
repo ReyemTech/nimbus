@@ -12,11 +12,6 @@ describe("normalizeTags", () => {
     expect(normalizeTags(tags, "azure")).toEqual(tags);
   });
 
-  it("passes tags through for Rackspace", () => {
-    const tags = { Environment: "Production" };
-    expect(normalizeTags(tags, "rackspace")).toEqual(tags);
-  });
-
   it("returns a copy, not the original", () => {
     const tags = { foo: "bar" };
     const result = normalizeTags(tags, "aws");

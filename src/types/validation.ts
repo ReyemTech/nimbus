@@ -15,9 +15,6 @@ import { assertNever, CloudValidationError, UnsupportedFeatureError } from "./er
 /** Maximum resource name length for AWS, Azure, and GCP. */
 const RESOURCE_NAME_MAX_LENGTH = 63;
 
-/** Maximum resource name length for Rackspace. */
-const RACKSPACE_NAME_MAX_LENGTH = 255;
-
 /** Validation result with warnings and errors. */
 export interface IValidationResult {
   readonly valid: boolean;
@@ -44,7 +41,6 @@ const PROVIDER_FEATURES: Readonly<Record<CloudProvider, ReadonlySet<string>>> = 
     "key-vault",
   ]),
   gcp: new Set(["autopilot", "managed-nat", "spot-instances", "cloud-dns", "secret-manager"]),
-  rackspace: new Set(["spot-instances"]),
 };
 
 /**
@@ -157,13 +153,6 @@ export function validateResourceName(name: string, provider: CloudProvider): IVa
       }
       if (!/^[a-z]/.test(name.toLowerCase())) {
         errors.push(`Resource name "${name}" must start with a letter for GCP.`);
-      }
-      break;
-    case "rackspace":
-      if (name.length > RACKSPACE_NAME_MAX_LENGTH) {
-        errors.push(
-          `Resource name "${name}" exceeds Rackspace ${RACKSPACE_NAME_MAX_LENGTH}-character limit.`
-        );
       }
       break;
     default:

@@ -11,7 +11,7 @@
 import { CloudValidationError } from "./errors";
 
 /** Supported cloud providers. */
-export type CloudProvider = "aws" | "azure" | "gcp" | "rackspace";
+export type CloudProvider = "aws" | "azure" | "gcp";
 
 /**
  * Explicit cloud target with provider and optional region.
@@ -65,23 +65,16 @@ export const DEFAULT_REGIONS: Readonly<Record<CloudProvider, string>> = {
   aws: "us-east-1",
   azure: "eastus",
   gcp: "us-central1",
-  rackspace: "us-east-iad-1",
 } as const;
 
 /** All valid cloud providers for exhaustive checks. */
-export const CLOUD_PROVIDERS: ReadonlyArray<CloudProvider> = [
-  "aws",
-  "azure",
-  "gcp",
-  "rackspace",
-] as const;
+export const CLOUD_PROVIDERS: ReadonlyArray<CloudProvider> = ["aws", "azure", "gcp"] as const;
 
 /** Typed constant map for CloudProvider string literals. */
 export const CLOUD_PROVIDER = {
   AWS: "aws" as const,
   AZURE: "azure" as const,
   GCP: "gcp" as const,
-  RACKSPACE: "rackspace" as const,
 } satisfies Record<string, CloudProvider>;
 
 /**

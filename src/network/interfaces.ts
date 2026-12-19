@@ -49,7 +49,7 @@ export interface ISubnetConfig {
 export interface INetworkConfig {
   /** Cloud provider target or multi-cloud array. */
   readonly cloud: CloudArg;
-  /** CIDR block for the VPC/VNet. Optional for hosted K8s without custom networking (e.g. Rackspace Spot). */
+  /** CIDR block for the VPC/VNet. Optional for hosted K8s without custom networking. */
   readonly cidr?: string;
   /** Public subnet definitions. Auto-generated if omitted. */
   readonly publicSubnets?: ReadonlyArray<ISubnetConfig>;

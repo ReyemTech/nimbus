@@ -4,7 +4,7 @@
 [![CI](https://github.com/reyemtech/nimbus/actions/workflows/ci.yml/badge.svg)](https://github.com/reyemtech/nimbus/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Nimbus is a TypeScript toolkit for reusable Pulumi infrastructure across AWS, Azure, Rackspace Spot, and Kubernetes. It provides provider-aware factories for networks, clusters, DNS, secrets, platform services, observability, and application infrastructure.
+Nimbus is a TypeScript toolkit for reusable Pulumi infrastructure across AWS, Azure, and Kubernetes. It provides provider-aware factories for networks, clusters, DNS, secrets, platform services, observability, and application infrastructure.
 
 ## Install
 

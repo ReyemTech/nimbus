@@ -69,7 +69,7 @@ export interface IManagedNodePool {
   readonly taints?: ReadonlyArray<INodeTaint>;
   /** Node pool mode (AKS concept: "system" vs "user"). Maps to labels on other providers. */
   readonly mode?: "system" | "user";
-  /** Max bid price in USD for spot/preemptible instances. Used by Rackspace Spot, optional for AWS Spot. */
+  /** Max bid price in USD for spot/preemptible instances. Optional for AWS Spot. */
   readonly bidPrice?: number;
   /** Explicit EKS capacity ownership. Omitted preserves managed-pool defaults. */
   readonly scaling?: { readonly mode: "fixed" | "cluster-autoscaler" };
@@ -277,14 +277,6 @@ export interface IGkeClusterExtensions {
   readonly autopilot?: boolean;
 }
 
-/** Rackspace Spot-specific cluster extensions. */
-export interface IRackspaceClusterExtensions {
-  /** Discriminant identifying this as Rackspace. */
-  readonly provider: "rackspace";
-  /** Cloudspace name in the Rackspace Spot platform. */
-  readonly cloudspaceName: string;
-}
-
 /**
  * Discriminated union of provider-specific cluster extensions.
  * Use `provider` field to narrow the type in a switch/case.
@@ -292,5 +284,4 @@ export interface IRackspaceClusterExtensions {
 export type ProviderClusterExtensions =
   | IEksClusterExtensions
   | IAksClusterExtensions
-  | IGkeClusterExtensions
-  | IRackspaceClusterExtensions;
+  | IGkeClusterExtensions;

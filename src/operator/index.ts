@@ -220,8 +220,7 @@ export function createOperator(
 
   // CNPG's admission webhooks ship with timeouts tuned for a control plane
   // co-located with the cluster: 10s mutating, 15s validating, both with
-  // failurePolicy: Fail. On a hosted control plane — Rackspace Spot, for
-  // instance, where the API server runs outside the cluster and every
+  // failurePolicy: Fail. When the API server runs outside the cluster and every
   // admission call has to tunnel back in through konnectivity — that round
   // trip costs seconds rather than milliseconds.
   //

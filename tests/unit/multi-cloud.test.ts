@@ -135,7 +135,6 @@ describe("cross-cloud resource naming", () => {
   it("rejects names too long for any provider", () => {
     const longName = "a".repeat(64);
     for (const provider of CLOUD_PROVIDERS) {
-      if (provider === "rackspace") continue; // Rackspace allows 255
       const result = validateResourceName(longName, provider);
       expect(result.valid).toBe(false);
     }

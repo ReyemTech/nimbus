@@ -74,4 +74,4 @@ With `@pulumi/kubernetes` 4.18 or later, Nimbus waits for the Secret's `data.tok
 
 Nimbus-created clusters expose fluent wrappers for high-level cluster factories: `createServiceAccountAccess`, `createAccessGateway`, `createPlatformStack`, `createObservabilityStack`, `createOperator`, and `createArgoCD`. They supply the owning cluster to the same standalone factory APIs. Low-level resource helpers remain independently composable, and the existing `ICluster` interface remains structurally compatible for caller-created objects.
 
-See [AWS](../providers/aws.md), [Azure](../providers/azure.md), [Rackspace](../providers/rackspace.md), and the [API reference](../api-reference.md) for provider-specific cluster setup.
+See [AWS](../providers/aws.md), [Azure](../providers/azure.md), and the [API reference](../api-reference.md) for provider-specific cluster setup.

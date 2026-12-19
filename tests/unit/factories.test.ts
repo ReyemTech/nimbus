@@ -30,8 +30,8 @@ function makeNetwork(name: string, provider: "aws" | "azure"): INetwork {
   };
 }
 
-function makeCluster(name: string, provider: "aws" | "azure" | "rackspace"): ICluster {
-  const regionMap = { aws: "us-east-1", azure: "eastus", rackspace: "us-east-iad-1" };
+function makeCluster(name: string, provider: "aws" | "azure"): ICluster {
+  const regionMap = { aws: "us-east-1", azure: "eastus" };
   return {
     name,
     cloud: { provider, region: regionMap[provider] },
@@ -82,10 +82,6 @@ vi.mock("../../src/azure", () => ({
   createAzureSecrets: vi.fn((name: string) => makeSecrets(name, "azure")),
 }));
 
-vi.mock("../../src/rackspace", () => ({
-  createRackspaceSpotCluster: vi.fn((name: string) => makeCluster(name, "rackspace")),
-}));
-
 import { createNetwork } from "../../src/factories/network";
 import { createCluster } from "../../src/factories/cluster";
 import { createDns } from "../../src/factories/dns";
@@ -103,7 +99,6 @@ import {
   createAzureDns,
   createAzureSecrets,
 } from "../../src/azure";
-import { createRackspaceSpotCluster } from "../../src/rackspace";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -514,49 +509,7 @@ describe("multi-cloud naming", () => {
   });
 });
 
-describe("rackspace dispatch", () => {
-  it("dispatches to createRackspaceSpotCluster for cloud: rackspace", () => {
-    const result = createCluster("test-rs", {
-      cloud: { provider: "rackspace", region: "us-east-iad-1" },
-      nodePools: [
-        {
-          name: "workers",
-          instanceType: "gp.vs1.xlarge-iad",
-          minNodes: 3,
-          maxNodes: 3,
-          spot: true,
-          bidPrice: 0.04,
-        },
-      ],
-      providerOptions: {
-        rackspace: { cloudspaceName: "my-cloudspace" },
-      },
-    });
-
-    expect(createRackspaceSpotCluster).toHaveBeenCalledOnce();
-    expect(result).toBeDefined();
-    expect((result as ICluster).cloud.provider).toBe("rackspace");
-  });
-
-  it("throws when rackspace options are missing", () => {
-    expect(() =>
-      createCluster("test-rs", {
-        cloud: "rackspace",
-        nodePools: [],
-      })
-    ).toThrow(/providerOptions.rackspace/);
-  });
-
-  it("does not require a network parameter for rackspace", () => {
-    const result = createCluster("test-rs", {
-      cloud: "rackspace",
-      nodePools: [],
-      providerOptions: { rackspace: { cloudspaceName: "test" } },
-    });
-
-    expect(result).toBeDefined();
-  });
-
+describe("cluster network requirements", () => {
   it("still requires network for aws", () => {
     expect(() =>
       createCluster("test-aws", {

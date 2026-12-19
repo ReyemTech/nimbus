@@ -10,7 +10,6 @@
 
 - [AWS and EKS](providers/aws.md): EKS options, add-ons, autoscaling, cost tags, NAT, and CloudFront ALB/NLB VPC Origins.
 - [Azure and AKS](providers/azure.md): AKS, networking, node pools, DNS, and Key Vault.
-- [Rackspace Spot](providers/rackspace.md): managed and existing-cluster modes, and Pulumi state ownership.
 
 ## Guides
 
